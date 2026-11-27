@@ -172,29 +172,43 @@ If you haven't configured the bridge already, run the deployed CLI's
 ~/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge init
 ```
 
-Start the deployed CLI in its own tmux session. Running from `work/` keeps
+Run the deployed CLI as a systemd user service. Running from `work/` keeps
 Codex's default working directory separate from the deployed code. Set
-`codex_cwd` in the config to work in a specific project instead.
+`codex_cwd` in the config to work in a specific project instead. The unit
+sets a basic `PATH` for common Codex CLI install locations; adjust it if your
+Codex executable lives elsewhere (or set an absolute executable in
+`codex_command`).
+
+If migrating from tmux, finish active Slack sessions and stop the old bridge
+before starting the service. Restarting does not resume existing sessions.
 
 ```sh
-tmux new-session -d -s slack-agent-bridge \
-  -c ~/deployments/slack-agent-bridge/work \
-  ~/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge run
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user enable --now slack-agent-bridge.service
 ```
 
-Use `tmux attach -t slack-agent-bridge` to view logs, or
-`tmux switch-client -t slack-agent-bridge` if you're already in tmux.
-Check for `Listening in …`. Detaching leaves the bridge running; pressing
-Ctrl-C stops it. This setup does not start automatically after a reboot.
+Check the service with `systemctl --user status slack-agent-bridge.service`.
+Follow logs with `journalctl --user -u slack-agent-bridge.service -f` and
+look for `Listening in …`. Stop it with
+`systemctl --user stop slack-agent-bridge.service`; disable automatic starts
+with `systemctl --user disable slack-agent-bridge.service`. To have the user
+service start at boot even when you are not logged in, enable lingering with
+`loginctl enable-linger "$USER"`.
 
 To upgrade, **stop the running bridge first**, then pull and sync the
-deployment checkout and run the same tmux start command. The config and
-SQLite state stay in place. Restarting currently does not resume existing
-sessions.
+deployment checkout. Reinstall the unit to pick up any changes. The config
+and SQLite state stay in place.
 
 ```sh
+systemctl --user stop slack-agent-bridge.service
 git -C ~/deployments/slack-agent-bridge/checkout pull --ff-only origin main
 uv --directory ~/deployments/slack-agent-bridge/checkout sync --locked --no-dev
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user start slack-agent-bridge.service
 ```
 
 ## Tests
