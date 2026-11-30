@@ -19,10 +19,10 @@ class SessionStore:
     """Process-local Session Thread state for the Bridge dispatcher."""
     def __init__(
         self, threads: dict[SlackThread, _Session] | None = None, *,
-        inbox_channel_id: str, owner_user_id: str, bot_user_id: str, bot_id: str | None = None,
+        inbox_channel_ids: frozenset[str], owner_user_id: str, bot_user_id: str, bot_id: str | None = None,
         allowed_user_ids: frozenset[str] = frozenset(), allowed_bot_ids: frozenset[str] = frozenset(),
     ):
-        self._inbox_channel_id = inbox_channel_id
+        self._inbox_channel_ids = inbox_channel_ids
         self._owner_user_id = owner_user_id
         self._bot_user_id = bot_user_id
         self._bot_id = bot_id
@@ -46,7 +46,7 @@ class SessionStore:
     @classmethod
     def deserialize(
         cls, text: str, *,
-        inbox_channel_id: str, owner_user_id: str, bot_user_id: str, bot_id: str | None = None,
+        inbox_channel_ids: frozenset[str], owner_user_id: str, bot_user_id: str, bot_id: str | None = None,
         allowed_user_ids: frozenset[str] = frozenset(), allowed_bot_ids: frozenset[str] = frozenset(),
     ) -> Self:
         """Restore thread records without assuming their Codex sessions are attached."""
@@ -73,7 +73,7 @@ class SessionStore:
                 raise ValueError("Duplicate thread in SessionStore snapshot.")
             threads[thread] = _Session(thread, id=session_id, closed=closed)
         return cls(
-            threads, inbox_channel_id=inbox_channel_id, owner_user_id=owner_user_id,
+            threads, inbox_channel_ids=inbox_channel_ids, owner_user_id=owner_user_id,
             bot_user_id=bot_user_id, bot_id=bot_id, allowed_user_ids=allowed_user_ids, allowed_bot_ids=allowed_bot_ids,
         )
 
@@ -142,10 +142,14 @@ class SessionStore:
             session.current_turn = None
         return session.thread
 
-    def register_live(self, thread: SlackThread, session_id: str) -> None:
+    def register_live(self, thread: SlackThread, session_id: str) -> bool:
         session = self._threads[thread]
+        existing = self._live_by_id(session_id)
+        if existing is not None and existing is not session:
+            return False
         session.id = session_id
         session.attached = True
+        return True
 
     def thread_for_session(self, session_id: str) -> SlackThread | None:
         session = self._live_by_id(session_id)
@@ -169,7 +173,7 @@ class SessionStore:
             authorized = event.user_id in self._allowed_user_ids
         return (
             authorized
-            and event.thread.channel_id == self._inbox_channel_id
+            and event.thread.channel_id in self._inbox_channel_ids
             and event.user_id != self._bot_user_id
             and (event.bot_id is None or event.bot_id != self._bot_id)
             and (event.subtype is None or (event.subtype == "bot_message" and event.bot_id is not None))

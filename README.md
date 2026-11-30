@@ -1,6 +1,6 @@
 # Slack Agent Bridge
 
-Run your locally configured Codex harness from a private Slack inbox.
+Run your locally configured Codex harnesses from private Slack inboxes.
 
 ## Set up Slack
 
@@ -48,7 +48,7 @@ Optional JSON fields:
 - `state_path`: path to the session snapshot file (see below for the default).
 
 Explicit `run` options override the corresponding JSON fields without
-rewriting the file. Use `--inbox-channel-id`, `--owner-user-id`,
+rewriting the file. Use `--inbox-channel-id` (single-inbox config only), `--owner-user-id`,
 `--allowed-user-ids`, `--allowed-bot-ids`, `--codex-cwd`, `--state-path`, or
 `--codex-command`. Allowlist options replace the whole list; pass the
 option with no IDs to clear it. Put `--codex-command` last because it takes
@@ -72,6 +72,37 @@ initial request, and posts “Bye.” Codex asks follow-up questions as normal
 Slack replies, not modal forms. Slack is not used for secret inputs. Joined
 threads are not yet supported.
 
+### Multiple Agent Inboxes
+
+To serve more than one private channel with the same Slack app, replace
+`inbox_channel_id` with an `inboxes` object keyed by Slack channel ID.
+Invite the app's bot to every inbox channel. One bridge opens one Socket
+Mode connection and launches a separate Codex app-server for each inbox.
+
+For example, merge these fields into your config alongside the existing
+Slack tokens, Owner, and allowlists:
+
+```json
+{
+  "codex_command": ["codex"],
+  "codex_cwd": "~/work/default",
+  "inboxes": {
+    "C123EXAMPLE": {},
+    "C456EXAMPLE": {
+      "codex_cwd": "~/work/other",
+      "codex_command": ["/opt/bin/codex"]
+    }
+  }
+}
+```
+
+An inbox inherits any launch setting it omits. Setting its `codex_cwd` to
+`null` makes it inherit the bridge process's working directory instead of
+the global `codex_cwd`. The global `--codex-cwd` and `--codex-command`
+options override file defaults, not explicit per-inbox settings. The
+Slack credentials, Owner, allowlists, and developer instructions stay
+global. Existing single-inbox configs and session snapshots need no migration.
+
 ### Restarting the bridge
 
 Bridge saves changed thread mappings and close markers once a minute to
@@ -87,7 +118,9 @@ to recover context from the Slack thread. Closed or unknown threads remain
 ignored, and Bridge does not scan Slack history for missed work. Slack
 redelivering a follow-up may cause it to run again.
 
-Run only one bridge per inbox and snapshot file.
+Run only one bridge per Slack app and snapshot file. Restored threads use
+the Harness for their configured inbox; threads in unconfigured channels
+are ignored.
 
 ## Deploy separately from your dev checkout
 

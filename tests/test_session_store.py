@@ -16,7 +16,7 @@ from slack_agent_bridge.session_store import (
 class SessionStoreTests(unittest.TestCase):
     def setUp(self):
         self.routing = {
-            "inbox_channel_id": "CINBOX",
+            "inbox_channel_ids": frozenset({"CINBOX"}),
             "owner_user_id": "UOWNER",
             "bot_user_id": "UBRIDGE",
             "bot_id": "BSELF",

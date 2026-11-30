@@ -17,6 +17,100 @@ from slack_agent_bridge.config import parse_config
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_inboxes_isolate_prompts_approvals_and_thread_commands(self):
+        async with running_bridge(second_mode="second") as slack:
+            root = "1.000000"
+            await slack.message(root, "approve")
+            await slack.message(root, "approve", channel="CSECOND")
+            first_card = await slack.card(root)
+            second_card = await slack.card(root, channel="CSECOND")
+            await slack.click(second_card, "Reject", channel="CINBOX")
+            await slack.click(first_card, "Approve once")
+            await slack.click(second_card, "Approve")
+            await slack.posted(root, "decision: accept")
+            await slack.posted(root, "decision: acceptForSession", channel="CSECOND")
+
+            await slack.message("2.000000", "launcher", root=root)
+            await slack.message("2.000000", "launcher", root=root, channel="CSECOND")
+            await slack.posted(root, "default-cwd:")
+            await slack.posted(root, "second-cwd:second", channel="CSECOND")
+
+            await slack.message("3.000000", "hold", root=root)
+            await slack.message("3.000000", "hold", root=root, channel="CSECOND")
+            await slack.card(root, after=first_card["ts"])
+            await slack.card(root, after=second_card["ts"], channel="CSECOND")
+            await slack.message(f"{time.time() + 1:.6f}", "!esc", root=root, channel="CSECOND")
+            await slack.message("4.000000", "after interrupt", root=root, channel="CSECOND")
+            await slack.posted(root, "second-1: after interrupt", channel="CSECOND")
+            await slack.message("4.000000", "still active", root=root)
+            await slack.posted(root, "steered: still active")
+            await slack.message("5.000000", "!done", root=root, channel="CSECOND")
+            await slack.posted(root, "Bye.", channel="CSECOND")
+            await slack.message("6.000000", "must not run", root=root, channel="CSECOND")
+            await slack.message("6.000000", "must not run", channel="COTHER")
+            await slack.message("7.000000", "another job", channel="CSECOND")
+            await slack.message("7.000000", "still open", root=root)
+            await slack.posted("7.000000", "second-2: another job", channel="CSECOND")
+            await slack.posted(root, "codex-1: still open")
+            self.assertFalse(any(_posted_text(v).endswith(("must not run", "decision: decline"))
+                                 for _, v in slack.observed))
+            slack.socket.connect.assert_awaited_once()
+
+    async def test_failed_card_rejects_only_its_harness_with_overlapping_request_ids(self):
+        async def fail_second_card(method, args):
+            if method == "chat_postMessage" and args["channel"] == "CSECOND" and "blocks" in args:
+                raise TimeoutError
+
+        async with running_bridge(second_mode="second", before_write=fail_second_card) as slack:
+            await slack.message("1.000000", "approve")
+            card = await slack.card("1.000000")
+            await slack.message("1.000000", "approve", channel="CSECOND")
+            await slack.posted("1.000000", "decision: rejected", channel="CSECOND")
+            await slack.click(card, "Approve")
+            await slack.posted("1.000000", "decision: acceptForSession")
+
+    async def test_duplicate_live_session_id_is_not_used_by_the_second_inbox(self):
+        async with running_bridge(second_mode="duplicate-ids") as slack:
+            await slack.message("1.000000", "first")
+            await slack.posted("1.000000", "codex-1: first")
+            await slack.message("1.000000", "must not run", channel="CSECOND")
+            await slack.posted("1.000000", "Codex returned a duplicate session ID. Your prompt was not run.",
+                               channel="CSECOND")
+            await slack.message("2.000000", "still open", root="1.000000")
+            await slack.posted("1.000000", "codex-1: still open")
+            self.assertFalse(any(_posted_text(v).endswith("must not run") for _, v in slack.observed))
+
+    async def test_missing_session_recovers_even_if_the_id_is_live_in_another_inbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            path.write_text(json.dumps([
+                {"channel_id": "CSECOND", "root_ts": "1.000000", "session_id": "codex-1", "closed": False},
+            ]))
+            async with running_bridge(second_mode="second-reject-resume", state_path=path) as slack:
+                await slack.message("1.000000", "original")
+                await slack.posted("1.000000", "codex-1: original")
+                await slack.message("2.000000", "fresh prompt", root="1.000000", channel="CSECOND")
+                await slack.posted("1.000000", "second-1: fresh prompt", channel="CSECOND")
+                self.assertEqual(slack.second_trace.read_text().splitlines(),
+                                 ["resumed: codex-1", "started", "recovering", "prompt received"])
+
+    async def test_snapshot_resumes_through_the_harness_for_each_configured_inbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snapshot.json"
+            path.write_text(json.dumps([
+                {"channel_id": "CINBOX", "root_ts": "1.000000", "session_id": "old-first", "closed": False},
+                {"channel_id": "CSECOND", "root_ts": "1.000000", "session_id": "old-second", "closed": False},
+                {"channel_id": "COTHER", "root_ts": "1.000000", "session_id": "old-other", "closed": False},
+            ]))
+            async with running_bridge(second_mode="second", state_path=path) as slack:
+                await slack.message("2.000000", "must not run", root="1.000000", channel="COTHER")
+                await slack.message("2.000000", "launcher", root="1.000000", channel="CSECOND")
+                await slack.message("2.000000", "launcher", root="1.000000")
+                await slack.posted("1.000000", "second-cwd:second", channel="CSECOND")
+                await slack.posted("1.000000", "default-cwd:")
+                self.assertEqual(slack.harness_trace.read_text().splitlines(), ["resumed: old-first"])
+                self.assertEqual(slack.second_trace.read_text().splitlines(), ["resumed: old-second"])
+
     async def test_slack_sessions_get_thread_context_in_developer_instructions(self):
         extra = "Prefer concise replies.\nInclude test results."
         async with running_bridge(mode="reject-second-start", codex_developer_instructions=extra) as slack:
@@ -385,7 +479,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
 @asynccontextmanager
 async def running_bridge(*, before_write=None, mode="", state_path=None, save_interval=60,
-                         codex_developer_instructions=None):
+                         codex_developer_instructions=None, second_mode=None):
     slack = SlackHarness(before_write)
     with tempfile.TemporaryDirectory() as tmp:
         trace = Path(tmp) / "harness.log"
@@ -393,7 +487,7 @@ async def running_bridge(*, before_write=None, mode="", state_path=None, save_in
         if mode:
             args.append(mode)
         slack.harness_trace = trace
-        config = parse_config({
+        settings = {
             "inbox_channel_id": "CINBOX",
             "owner_user_id": "UOWNER",
             "slack_app_token": "xapp-test",
@@ -403,7 +497,23 @@ async def running_bridge(*, before_write=None, mode="", state_path=None, save_in
             "codex_command": [sys.executable, *args],
             "state_path": str(state_path or Path(tmp) / "sessions.json"),
             "codex_developer_instructions": codex_developer_instructions,
-        })
+        }
+        if second_mode is not None:
+            del settings["inbox_channel_id"]
+            default_cwd = Path(tmp) / "default-cwd"
+            second_cwd = Path(tmp) / "second-cwd"
+            default_cwd.mkdir()
+            second_cwd.mkdir()
+            slack.second_trace = Path(tmp) / "second.log"
+            settings["codex_cwd"] = str(default_cwd)
+            settings["inboxes"] = {
+                "CINBOX": {},
+                "CSECOND": {
+                    "codex_cwd": str(second_cwd),
+                    "codex_command": [sys.executable, args[0], str(slack.second_trace), second_mode],
+                },
+            }
+        config = parse_config(settings)
         with (
             patch("slack_agent_bridge.bridge._PERSIST_INTERVAL", save_interval),
             patch("slack_agent_bridge.bridge.AsyncWebClient", return_value=slack.web),
@@ -448,23 +558,25 @@ class SlackHarness:
 
         return record
 
-    async def message(self, ts, text, *, root=None, user="UOWNER", bot=None):
-        event = {"type": "message", "channel": "CINBOX", "ts": ts, "text": text, "user": user}
+    async def message(self, ts, text, *, root=None, user="UOWNER", bot=None, channel="CINBOX"):
+        event = {"type": "message", "channel": channel, "ts": ts, "text": text, "user": user}
         if root is not None:
             event["thread_ts"] = root
         if bot is not None:
             event.update(bot_id=bot, subtype="bot_message")
-        await self.deliver("events_api", {"team_id": "TWORKSPACE", "event_id": f"Ev{ts}", "event": event})
+        await self.deliver("events_api", {"team_id": "TWORKSPACE", "event_id": f"Ev{channel}{ts}", "event": event})
 
-    async def card(self, root, *, after=None):
+    async def card(self, root, *, after=None, channel="CINBOX"):
         return await self.find("chat_postMessage", lambda v: (
-            v.get("thread_ts") == root and "blocks" in v and (after is None or v["ts"] > after)
+            v["channel"] == channel and v.get("thread_ts") == root and "blocks" in v and (after is None or v["ts"] > after)
         ))
 
-    async def posted(self, root, text):
-        return await self.find("chat_postMessage", lambda v: v.get("thread_ts") == root and _posted_text(v) == text)
+    async def posted(self, root, text, *, channel="CINBOX"):
+        return await self.find("chat_postMessage", lambda v: (
+            v["channel"] == channel and v.get("thread_ts") == root and _posted_text(v) == text
+        ))
 
-    async def click(self, card, label, *, user="UOWNER", channel="CINBOX", tamper=False, action_id=None):
+    async def click(self, card, label, *, user="UOWNER", channel=None, tamper=False, action_id=None):
         button = next(
             item for block in card["blocks"] if block["type"] == "actions"
             for item in block["elements"] if item["text"]["text"] == label
@@ -476,7 +588,7 @@ class SlackHarness:
             button["action_id"] = action_id
         await self.deliver("interactive", {
             "type": "block_actions", "user": {"id": user},
-            "container": {"channel_id": channel, "message_ts": card["ts"]},
+            "container": {"channel_id": channel or card["channel"], "message_ts": card["ts"]},
             "actions": [button],
         })
 

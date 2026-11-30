@@ -1,5 +1,7 @@
 """Immutable messages exchanged by the Bridge and its transport adapters."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Literal
 
@@ -78,17 +80,12 @@ class SlackInteractionReceived(SlackEvent):
 @dataclass(frozen=True)
 class SlackApprovalCardPostFailed(SlackEvent):
     """Slack did not post the approval card."""
-    request_id: int | str
+    channel_id: str
+    key: HarnessRequestKey
 
 
 @dataclass(frozen=True)
-class HarnessEvent:
-    """Base for multiplexed observations from the Codex app-server."""
-    pass
-
-
-@dataclass(frozen=True)
-class HarnessTurnStarted(HarnessEvent):
+class HarnessTurnStarted:
     """The first observation that this turn exists, not a prompt acknowledgment."""
     session_id: str
     turn_id: str
@@ -96,7 +93,7 @@ class HarnessTurnStarted(HarnessEvent):
 
 
 @dataclass(frozen=True)
-class HarnessItemCompleted(HarnessEvent):
+class HarnessItemCompleted:
     """A completed item; only agent messages carry text."""
     session_id: str
     turn_id: str
@@ -106,7 +103,7 @@ class HarnessItemCompleted(HarnessEvent):
 
 
 @dataclass(frozen=True)
-class HarnessTurnCompleted(HarnessEvent):
+class HarnessTurnCompleted:
     """Terminal status for exactly one turn."""
     session_id: str
     turn_id: str
@@ -134,14 +131,20 @@ class HarnessApproval:
 
 
 @dataclass(frozen=True)
-class HarnessRequestReceived(HarnessEvent):
+class HarnessRequestReceived:
     """A pending Codex request; no supported presentation is represented by None."""
     key: HarnessRequestKey
     request: HarnessApproval | None
 
 
 @dataclass(frozen=True)
-class HarnessRequestResolved(HarnessEvent):
+class HarnessRequestResolved:
     """The request ended; Codex provides the session and request IDs, not the turn ID."""
     session_id: str
     request_id: int | str
+
+
+HarnessEvent = (
+    HarnessTurnStarted | HarnessItemCompleted | HarnessTurnCompleted |
+    HarnessRequestReceived | HarnessRequestResolved
+)
