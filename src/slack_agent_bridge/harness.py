@@ -9,27 +9,20 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
 
 from .events import (
     ApprovalDecision, HarnessApproval, HarnessEvent, HarnessItemCompleted,
-    HarnessQuestion, HarnessQuestions, HarnessRequestKey, HarnessRequestReceived,
-    HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted, InputAnswers,
+    HarnessRequestKey, HarnessRequestReceived,
+    HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted,
 )
-from .json_decoder import as_object, as_string
+from .json_decode import Dynamic, as_object, as_string
 
 
 log = logging.getLogger(__name__)
-Wire = dict[str, Any]
 
 
 class HarnessError(RuntimeError):
-    """An unconfirmed Harness operation or a transport failure."""
-
-
-class HarnessSessionMissing(HarnessError):
-    """Codex explicitly confirmed the requested persisted session is absent."""
-    pass
+    """A fatal Codex startup or transport error."""
 
 
 class Harness:
@@ -42,23 +35,33 @@ class Harness:
         self._ids = itertools.count(1)
         self._events: asyncio.Queue[HarnessEvent] = asyncio.Queue()
         # Only calls register a reply waiter. Casts have no pending entry.
-        self._pending: dict[int, asyncio.Future[Wire]] = {}
-        self._write_lock = asyncio.Lock()
+        self._pending: dict[int, asyncio.Future[Dynamic]] = {}
         self._tasks = asyncio.TaskGroup()
 
-    async def start_session(self) -> str:
-        """Wait for a new session ID; no application-event acknowledgment is needed."""
-        response = await self._call("thread/start", {}, timeout=5)
-        session_id = as_object(response.get("thread")).get("id")
-        if not isinstance(session_id, str) or not session_id:
-            raise HarnessError("Codex returned no session ID.")
+    async def initialize(self) -> None:
+        """Complete the handshake or raise if Codex cannot initialize."""
+        # Codex returns server metadata, but the bridge only needs handshake success.
+        reply = await self._call("initialize", {"clientInfo": {"name": "slack_agent_bridge", "version": "0.1.0"}})
+        if reply is None:
+            raise HarnessError("Codex initialization failed.")
+        await self._cast({"method": "initialized"})
+
+    async def start_session(self, *, developer_instructions: str | None = None) -> str | None:
+        """Start a session with optional developer instructions and return its ID, if any."""
+        params = {} if developer_instructions is None else {"developerInstructions": developer_instructions}
+        reply = await self._call("thread/start", params, timeout=5)
+        if reply is None:
+            return None
+        session_id = as_string(as_object(as_object(reply).get("thread")).get("id"))
+        if not session_id:
+            log.error("Codex returned no session ID for thread/start.")
+            return None
         return session_id
 
-    async def resume_session(self, session_id: str) -> None:
-        """Subscribe to a known session without reloading its entire turn history."""
-        response = await self._call("thread/resume", {"threadId": session_id, "excludeTurns": True}, timeout=5)
-        if as_object(response.get("thread")).get("id") != session_id:
-            raise HarnessError("Codex did not confirm the mapped session.")
+    async def resume_session(self, session_id: str) -> bool:
+        """Return whether Codex accepted the resume."""
+        reply = await self._call("thread/resume", {"threadId": session_id, "excludeTurns": True}, timeout=5)
+        return reply is not None
 
     async def send_message(self, session_id: str, text: str) -> None:
         """Cast a prompt: wait for the write, not the reply."""
@@ -80,12 +83,10 @@ class Harness:
         }})
 
     async def answer_request(
-        self, request_id: int | str, response: ApprovalDecision | InputAnswers, *, permissions_json: str | None = None,
+        self, request_id: int | str, response: ApprovalDecision, *, permissions_json: str | None = None,
     ) -> None:
         """Encode the Bridge's answer and write it to Codex."""
-        if isinstance(response, tuple):
-            result = {"answers": {name: {"answers": [value]} for name, value in response}}
-        elif permissions_json is not None:
+        if permissions_json is not None:
             result = {
                 "permissions": {} if response == "decline" else json.loads(permissions_json),
                 "scope": "session" if response == "acceptForSession" else "turn",
@@ -104,7 +105,7 @@ class Harness:
             yield await self._events.get()
 
     async def __aenter__(self) -> Harness:
-        """Launch and initialize the Codex app-server."""
+        """Launch the Codex app-server and start its transport readers."""
         self._process = await asyncio.create_subprocess_exec(
             self._binary, *self._args, "app-server", "--stdio", cwd=self._cwd, limit=2**22,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -112,12 +113,6 @@ class Harness:
         await self._tasks.__aenter__()
         self._reader = self._tasks.create_task(self._read())
         self._stderr_reader = self._tasks.create_task(self._drain_stderr())
-        try:
-            await self._call("initialize", {"clientInfo": {"name": "slack_agent_bridge", "version": "0.1.0"}})
-            await self._cast({"method": "initialized"})
-        except BaseException:
-            await self.__aexit__(None, None, None)
-            raise
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -153,86 +148,56 @@ class Harness:
             if isinstance(method, str):
                 params = as_object(message.get("params"))
                 if isinstance(wire_id, (int, str)):
-                    await self._receive_request(method, wire_id, params)
+                    event = _parse_request(method, wire_id, params)
+                    if event is None:
+                        await self.reject_request(wire_id)
                 else:
-                    self._receive_event(method, params)
+                    event = _parse_response(method, params)
+                if event is not None:
+                    self._events.put_nowait(event)
             elif isinstance(wire_id, int):
+                # _call handles matched replies; log errors with no waiting caller here.
                 future = self._pending.pop(wire_id, None)
                 if future is not None and not future.done():
                     future.set_result(message)
+                elif "error" in message:
+                    error = as_object(message["error"])
+                    code = error.get("code")
+                    detail = as_string(error.get("message")) or "no error message"
+                    log.error("Codex rejected unmatched request %s (code %s): %s",
+                              wire_id, code if isinstance(code, int) else "unknown", detail)
         raise HarnessError("Codex app-server disconnected.")
 
-    def _receive_event(self, method: str, params: Wire) -> None:
-        """Translate a wire notification without tracking session or request state."""
-        session_id = params.get("threadId")
-        if not isinstance(session_id, str):
-            return
-        if method == "serverRequest/resolved":
-            request_id = params.get("requestId")
-            if isinstance(request_id, (int, str)):
-                self._events.put_nowait(HarnessRequestResolved(session_id, request_id))
-            return
-
-        turn = as_object(params.get("turn"))
-        turn_id = turn.get("id") if method in {"turn/started", "turn/completed"} else params.get("turnId")
-        if not isinstance(turn_id, str):
-            return
-        match method:
-            case "turn/started":
-                self._events.put_nowait(HarnessTurnStarted(session_id, turn_id, time.time_ns()))
-            case "item/completed":
-                item = as_object(params.get("item"))
-                kind = item.get("type")
-                if isinstance(kind, str):
-                    self._events.put_nowait(HarnessItemCompleted(
-                        session_id, turn_id, kind, as_string(item.get("status")),
-                        as_string(item.get("text")) if kind == "agentMessage" else None,
-                    ))
-            case "turn/completed":
-                self._events.put_nowait(HarnessTurnCompleted(
-                    session_id, turn_id, as_string(turn.get("status")) or "unknown",
-                ))
-
-    async def _receive_request(self, method: str, request_id: int | str, params: Wire) -> None:
-        """Forward the request with the IDs the Bridge needs to manage it."""
-        session_id = params.get("threadId")
-        turn_id = params.get("turnId")
-        if not isinstance(session_id, str) or not isinstance(turn_id, str):
-            await self.reject_request(request_id)
-            return
-        key = HarnessRequestKey(session_id, turn_id, request_id)
-        self._events.put_nowait(HarnessRequestReceived(key, _decode_request(method, params)))
-
-    async def _call(self, method: str, params: Wire, *, timeout: float = 30) -> Wire:
-        """Write a request, then wait for its matching Codex reply or raise."""
+    async def _call(self, method: str, params: Dynamic, *, timeout: float = 30) -> object | None:
+        """Return Codex's result, or None for a logged error."""
         request_id = next(self._ids)
-        future: asyncio.Future[Wire] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[Dynamic] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
-            async with asyncio.timeout(timeout):
-                await self._cast({"id": request_id, "method": method, "params": params})
-                reply = await future
-        except TimeoutError:
-            raise HarnessError(f"Codex did not confirm {method}.") from None
+            await self._cast({"id": request_id, "method": method, "params": params})
+            try:
+                reply = await asyncio.wait_for(future, timeout)
+            except TimeoutError:
+                log.error("Codex did not reply to %s within %ss.", method, timeout)
+                return None
         finally:
             self._pending.pop(request_id, None)
-        if "error" in reply:
-            error = as_object(reply["error"])
-            reason = (as_string(error.get("message")) or "").strip().lower().rstrip(".")
-            if method == "thread/resume" and error.get("code") in {-32600, -32603}:
-                missing = f"no rollout found for thread id {params['threadId'].lower()}"
-                if reason in {missing, f"invalid thread-store request: {missing}"}:
-                    raise HarnessSessionMissing("Codex could not find the mapped session.")
-            raise HarnessError(f"Codex rejected {method}.")
-        return as_object(reply.get("result"))
 
-    async def _cast(self, message: Wire) -> None:
+        if "error" in reply:
+            code = as_object(reply["error"]).get("code")
+            log.error("Codex rejected %s (code %s).", method, code if isinstance(code, int) else "unknown")
+            return None
+        result = reply.get("result")
+        if result is None:
+            log.error("Codex returned no result for %s.", method)
+        return result
+
+    async def _cast(self, message: Dynamic) -> None:
         """Wait only for the wire write; don't register or wait for a reply."""
-        async with self._write_lock:
-            stdin = self._process.stdin
-            assert stdin is not None
-            stdin.write(json.dumps(message).encode() + b"\n")
-            await stdin.drain()
+        stdin = self._process.stdin
+        assert stdin is not None
+        stdin.write(json.dumps(message).encode() + b"\n")
+        await stdin.drain()
 
     async def _drain_stderr(self) -> None:
         """Keep stderr flowing and send Codex diagnostics to the service log."""
@@ -243,28 +208,47 @@ class Harness:
                 log.error("Codex stderr: %s", message)
 
 
-def _decode_request(method: str, params: Wire) -> HarnessApproval | HarnessQuestions | None:
-    """Project supported protocol requests into typed, immutable data."""
-    if method == "item/tool/requestUserInput":
-        raw = params.get("questions")
-        if not isinstance(raw, list):
-            return None
-        questions = []
-        for entry in raw:
-            question = as_object(entry)
-            question_id = as_string(question.get("id"))
-            label = as_string(question.get("header"))
-            text = as_string(question.get("question"))
-            if not question_id or label is None or text is None:
-                return None
-            options = tuple(
-                name for option in (question.get("options") or [])
-                if (name := as_string(as_object(option).get("label"))) is not None
-            )
-            questions.append(HarnessQuestion(question_id, label, text, options,
-                                             bool(question.get("isOther")), bool(question.get("isSecret"))))
-        return HarnessQuestions(tuple(questions))
+def _parse_response(method: str, params: Dynamic) -> HarnessEvent | None:
+    """Translate a Codex notification without publishing or changing state."""
+    session_id = params.get("threadId")
+    if not isinstance(session_id, str):
+        return None
+    if method == "serverRequest/resolved":
+        request_id = params.get("requestId")
+        return HarnessRequestResolved(session_id, request_id) if isinstance(request_id, (int, str)) else None
 
+    turn = as_object(params.get("turn"))
+    turn_id = turn.get("id") if method in {"turn/started", "turn/completed"} else params.get("turnId")
+    if not isinstance(turn_id, str):
+        return None
+    match method:
+        case "turn/started":
+            return HarnessTurnStarted(session_id, turn_id, time.time_ns())
+        case "item/completed":
+            item = as_object(params.get("item"))
+            kind = item.get("type")
+            if isinstance(kind, str):
+                return HarnessItemCompleted(
+                    session_id, turn_id, kind, as_string(item.get("status")),
+                    as_string(item.get("text")) if kind == "agentMessage" else None,
+                )
+        case "turn/completed":
+            return HarnessTurnCompleted(session_id, turn_id, as_string(turn.get("status")) or "unknown")
+    return None
+
+
+def _parse_request(method: str, request_id: int | str, params: Dynamic) -> HarnessEvent | None:
+    """Translate a Codex request when it has the IDs the Bridge needs."""
+    session_id = params.get("threadId")
+    turn_id = params.get("turnId")
+    if not isinstance(session_id, str) or not isinstance(turn_id, str):
+        return None
+    key = HarnessRequestKey(session_id, turn_id, request_id)
+    return HarnessRequestReceived(key, _decode_request(method, params))
+
+
+def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
+    """Project supported approvals into typed, immutable data."""
     kind = _APPROVALS.get(method)
     if kind is None:
         return None

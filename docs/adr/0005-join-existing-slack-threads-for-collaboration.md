@@ -6,4 +6,4 @@ Anyone who can prompt the session can use `!esc` to interrupt its active turn. O
 
 Joined threads are a semi-trusted, same-team environment: anyone in the thread may interact with the agent. Joined sessions use the operator's configured harness; a separate collaboration profile is not required. Issuing a join grants participants the ability to direct that harness, not to approve its interactive requests.
 
-A reply permalink and its root permalink identify the same joined thread. A repeated join while the session is active points to that session; after close, an authorized join starts a fresh session. If the bridge loses its SQLite mapping, a mention outside the Agent Inbox does not restore the join: an authorized sender must explicitly join the thread again.
+A reply permalink and its root permalink identify the same joined thread. A repeated join while the session is active points to that session; after close, an authorized join starts a fresh session. If the bridge loses its session mapping, a mention outside the Agent Inbox does not restore the join: an authorized sender must explicitly join the thread again.

@@ -6,7 +6,6 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import Any
 
 from slack_sdk.socket_mode.aiohttp import SocketModeClient
 from slack_sdk.socket_mode.async_client import AsyncBaseSocketModeClient
@@ -17,7 +16,7 @@ from .events import (
     SlackEvent, SlackInteractionReceived, SlackMessagePosted, SlackReactionAdded,
     SlackReactionRemoved, SlackReplyPosted, SlackThread,
 )
-from .json_decoder import as_object, as_string
+from .json_decode import Dynamic, as_object, as_string
 
 
 log = logging.getLogger(__name__)
@@ -63,7 +62,7 @@ class SlackInbox:
 
 
 def _decode(request: SocketModeRequest) -> SlackEvent | None:
-    """Decode only the wire shape; leave workspace, channel, and sender checks to Bridge."""
+    """Decode only the wire shape; leave channel and sender checks to SessionStore."""
     payload = request.payload
     if request.type == "interactive":
         return _interaction(payload)
@@ -83,7 +82,7 @@ def _decode(request: SocketModeRequest) -> SlackEvent | None:
             body = as_string(event.get("text"))
             if channel and ts and root and body is not None:
                 kind = SlackMessagePosted if root == ts else SlackReplyPosted
-                return kind(SlackThread(workspace, channel, root), event_id, ts, body,
+                return kind(workspace, SlackThread(channel, root), event_id, ts, body,
                             as_string(event.get("user")), as_string(event.get("bot_id")),
                             as_string(event.get("subtype")))
         case "reaction_added" | "reaction_removed":
@@ -98,53 +97,23 @@ def _decode(request: SocketModeRequest) -> SlackEvent | None:
     return None
 
 
-def _interaction(payload: dict[str, Any]) -> SlackInteractionReceived | None:
-    """Preserve button or modal identifiers without interpreting what they authorize."""
-    workspace = (
-        as_string(as_object(payload.get("team")).get("id")) or as_string(payload.get("app_installed_team_id"))
-    )
-    user = as_string(as_object(payload.get("user")).get("id"))
-    if not workspace or not user:
+def _interaction(payload: Dynamic) -> SlackInteractionReceived | None:
+    """Decode a Slack button click; leave approval checks to Bridge."""
+    if payload.get("type") != "block_actions":
         return None
-    match payload.get("type"):
-        case "block_actions":
-            actions = payload.get("actions")
-            if not isinstance(actions, list) or not actions:
-                return None
-            action = as_object(actions[0])
-            action_id = as_string(action.get("action_id"))
-            value = as_string(action.get("value"))
-            if not action_id or value is None:
-                return None
-            container = as_object(payload.get("container"))
-            return SlackInteractionReceived(workspace, user, action_id, value,
-                                            as_string(container.get("channel_id")),
-                                            _timestamp(container.get("message_ts")),
-                                            as_string(payload.get("trigger_id")))
-        case "view_submission":
-            view = as_object(payload.get("view"))
-            callback = as_string(view.get("callback_id"))
-            metadata = as_string(view.get("private_metadata"))
-            if not callback or metadata is None:
-                return None
-            state = as_object(as_object(view.get("state")).get("values"))
-            return SlackInteractionReceived(workspace, user, callback, metadata,
-                                            input_values=_input_values(state))
-    return None
-
-
-def _input_values(state: dict[str, Any]) -> tuple[tuple[str, str, str], ...]:
-    """Flatten Slack's nested view state into immutable block, action, and value triples."""
-    values = []
-    for block_id, block in state.items():
-        for action_id, raw in as_object(block).items():
-            action = as_object(raw)
-            value = as_string(action.get("value"))
-            if value is None:
-                value = as_string(as_object(action.get("selected_option")).get("value"))
-            if value is not None:
-                values.append((block_id, action_id, value))
-    return tuple(values)
+    user = as_string(as_object(payload.get("user")).get("id"))
+    actions = payload.get("actions")
+    if not user or not isinstance(actions, list) or not actions:
+        return None
+    action = as_object(actions[0])
+    action_id = as_string(action.get("action_id"))
+    value = as_string(action.get("value"))
+    container = as_object(payload.get("container"))
+    channel = as_string(container.get("channel_id"))
+    ts = _timestamp(container.get("message_ts"))
+    if not action_id or not value or not channel or not ts:
+        return None
+    return SlackInteractionReceived(user, action_id, value, channel, ts)
 
 
 def _timestamp(value: object) -> str | None:

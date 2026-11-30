@@ -9,12 +9,14 @@ from pathlib import Path
 assert sys.argv[-2:] == ["app-server", "--stdio"]
 args = sys.argv[1:-2]
 mode = args[1] if len(args) > 1 else ""
-threads = itertools.count(1 if not mode.startswith("missing") else 2)
+threads = itertools.count(1)
+starts = itertools.count(1)
 turns = itertools.count(1)
 active = {}
 pending = {}
 modes = {}
 held_ack = None
+initialized = False
 requested_permissions = {"network": {"enabled": True}}
 
 
@@ -35,12 +37,16 @@ def completed(thread, turn, text=None, status="completed"):
 def approval(thread, turn, prompt):
     request_id = f"approval-for-{turn['id']}"
     pending[request_id] = (thread, prompt)
+    permissions = requested_permissions
+    if prompt == "permissions-large":
+        permissions = {"fileSystem": {"read": ["/" + "x" * 1800]}}
     send({
         "id": request_id,
-        "method": "item/permissions/requestApproval" if prompt == "permissions" else "item/commandExecution/requestApproval",
+        "method": "item/permissions/requestApproval" if prompt.startswith("permissions") else "item/commandExecution/requestApproval",
         "params": {
             "threadId": thread, "turnId": turn["id"],
-            **({"permissions": requested_permissions} if prompt == "permissions" else {"command": "echo test"}),
+            **({"permissions": permissions} if prompt.startswith("permissions") else {"command": "echo test"}),
+            **({"availableDecisions": ["accept", "cancel"]} if prompt == "approve-once-only" else {}),
             "reason": "Long justification. " * 250 if prompt == "approve-long" else None,
         },
     })
@@ -60,12 +66,13 @@ for line in sys.stdin:
     if "method" not in message:
         entry = pending.pop(message["id"], None)
         if entry is None:
-            raise AssertionError("response sent for a request that was already resolved")
+            if args:
+                with Path(args[0]).open("a") as file:
+                    file.write("stale response ignored\n")
+            continue
         thread, prompt = entry
         turn = active.pop(thread)
-        if prompt == "question":
-            received = message["result"]["answers"]["language"]["answers"][0]
-        elif prompt == "secret-question":
+        if prompt in {"question", "secret-question", "permissions-large"}:
             assert "error" in message
             received = "rejected"
         elif prompt == "permissions":
@@ -86,30 +93,46 @@ for line in sys.stdin:
         continue
     method = message["method"]
     if method == "initialized":
+        initialized = True
         continue
     params = message["params"]
     if method == "initialize":
+        if mode == "reject-initialize":
+            send({"id": message["id"], "error": {"code": -32600, "message": "initialize rejected"}})
+            continue
         if mode == "stderr":
             print("test Codex diagnostic", file=sys.stderr, flush=True)
         result = {}
+    elif not initialized:
+        raise AssertionError("command before initialization")
     elif method == "thread/start":
+        attempt = next(starts)
+        if (mode == "reject-start" or (mode == "reject-second-start" and attempt == 2)
+                or (mode.startswith("reject-first-start") and attempt == 1)):
+            send({"id": message["id"], "error": {"code": -32600, "message": "start rejected"}})
+            continue
+        if mode == "missing-start-id":
+            send({"id": message["id"], "result": {"thread": {}}})
+            continue
+        if mode == "disconnect-on-start":
+            break
         if args:
             with Path(args[0]).open("a") as file:
                 file.write("started\n")
+            with Path(args[0]).with_suffix(".starts").open("a") as file:
+                file.write(json.dumps(params) + "\n")
         result = {"thread": {"id": f"codex-{next(threads)}"}}
     elif method == "thread/resume":
         thread_id = params["threadId"]
+        if args:
+            with Path(args[0]).open("a") as file:
+                file.write(f"resumed: {thread_id}\n")
         if mode == "resume-wrong-id":
             send({"id": message["id"], "error": {
                 "code": -32600, "message": "no rollout found for thread id other-thread",
             }})
             continue
-        if mode.startswith("missing"):
-            send({"id": message["id"], "error": {
-                "code": -32600, "message": f"invalid thread-store request: no rollout found for thread id {thread_id}",
-            }})
-            continue
-        result = {"thread": {"id": thread_id}}
+        result = {"thread": {"id": "different-id" if mode == "resume-other-id" else thread_id}}
     elif method == "turn/start":
         thread = params["threadId"]
         prompt = params["input"][0]["text"]
@@ -118,7 +141,11 @@ for line in sys.stdin:
             continue
         finishing = None
         if (existing := active.pop(thread, None)) is not None:
-            if modes[thread] == "finish-before-followup":
+            if modes[thread] == "recovering":
+                with Path(args[0]).open("a") as file:
+                    file.write("prompt received\n")
+                completed(thread, existing)
+            elif modes[thread] == "finish-before-followup":
                 finishing = existing
             else:
                 if modes[thread] == "expire-on-steer":
@@ -132,6 +159,15 @@ for line in sys.stdin:
                 continue
         turn = {"id": f"turn-{next(turns)}", "status": "inProgress"}
         send({"method": "turn/started", "params": {"threadId": thread, "turn": turn}})
+        if prompt == "reply-before-completion":
+            for text in ("first answer", "second answer"):
+                send({"method": "item/completed", "params": {
+                    "threadId": thread, "turnId": turn["id"], "item": {"type": "agentMessage", "text": text},
+                }})
+            wait_for_gate(".complete-turn")
+            completed(thread, turn)
+            send({"id": message["id"], "result": {"turn": turn}})
+            continue
         if prompt == "pause-wire-for-expiry":
             approval(thread, turn, prompt)
             send({"id": message["id"], "result": {"turn": turn}})
@@ -164,24 +200,22 @@ for line in sys.stdin:
             }})
             approval(thread, turn, prompt)
             continue
-        if "SLACK_CONTEXT_READY" in prompt:
-            if mode == "missing-history-stalled":
-                active[thread] = turn
-                modes[thread] = mode
-                send({"id": message["id"], "result": {"turn": turn}})
-                continue
-            text = ("history not available" if mode == "missing-history-failure" else "SLACK_CONTEXT_READY")
-            completed(thread, turn, text)
+        if prompt.startswith("Recover context for an existing Slack thread"):
+            # Simulate Codex accepting the next prompt while the recovery turn is still active.
+            active[thread] = turn
+            modes[thread] = "recovering"
+            with Path(args[0]).open("a") as file:
+                file.write("recovering\n")
             send({"id": message["id"], "result": {"turn": turn}})
             continue
-        if prompt in {"hold", "approve", "approve-long", "permissions", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
+        if prompt in {"hold", "approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
             active[thread] = turn
             modes[thread] = prompt
             send({"method": "item/completed", "params": {
                 "threadId": thread, "turnId": turn["id"],
                 "item": {"type": "commandExecution", "status": "completed", "aggregatedOutput": "DO NOT EXPOSE"},
             }})
-            if prompt in {"approve", "approve-long", "permissions", "expire-on-steer", "hold", "finish-before-followup"}:
+            if prompt in {"approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup"}:
                 approval(thread, turn, prompt)
             elif prompt in {"question", "secret-question"}:
                 request_id = f"question-for-{turn['id']}"
@@ -212,6 +246,9 @@ for line in sys.stdin:
             with Path(args[0]).open("a") as file:
                 file.write("interrupt\n")
         thread = params["threadId"]
+        if thread not in active:
+            send({"id": message["id"], "error": {"code": -32600, "message": f"thread not found: {thread}"}})
+            continue
         turn = active.pop(thread)
         assert params["turnId"] == turn["id"]
         completed(thread, turn, status="interrupted")

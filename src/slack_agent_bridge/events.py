@@ -12,15 +12,15 @@ class SlackEvent:
 
 @dataclass(frozen=True)
 class SlackThread:
-    """Stable Slack routing identity, independent of whichever Agent Session is attached."""
-    workspace_id: str
+    """Hashable thread address shared by session lookup and outgoing Slack replies."""
     channel_id: str
     root_ts: str
 
 
 @dataclass(frozen=True)
 class SlackMessage(SlackEvent):
-    """Common Slack message metadata; event IDs allow deduplication."""
+    """Common Slack message metadata, including the sending workspace."""
+    workspace_id: str
     thread: SlackThread
     event_id: str
     message_ts: str
@@ -67,42 +67,18 @@ class SlackReactionRemoved(SlackReaction):
 
 @dataclass(frozen=True)
 class SlackInteractionReceived(SlackEvent):
-    """An untrusted card click or modal submission."""
-    workspace_id: str
+    """An untrusted approval button click."""
     user_id: str
     action_id: str
     value: str
-    channel_id: str | None = None
-    message_ts: str | None = None
-    trigger_id: str | None = None
-    input_values: tuple[tuple[str, str, str], ...] = ()
-
-
-@dataclass(frozen=True)
-class SlackApprovalCardPosted(SlackEvent):
-    """Confirmation Slack created the card at a specific timestamp."""
-    token: str
-    thread: SlackThread
+    channel_id: str
     message_ts: str
 
 
 @dataclass(frozen=True)
 class SlackApprovalCardPostFailed(SlackEvent):
-    """The card did not get a usable Slack timestamp."""
-    token: str
-
-
-@dataclass(frozen=True)
-class SlackOriginLookedUp(SlackEvent):
-    """Result of verifying a potential Session Thread's root in Slack history."""
-    thread: SlackThread
-    origin: SlackMessagePosted | None
-
-
-@dataclass(frozen=True)
-class SlackQuestionsOpenFailed(SlackEvent):
-    """Slack did not open the requested input modal."""
-    token: str
+    """Slack did not post the approval card."""
+    request_id: int | str
 
 
 @dataclass(frozen=True)
@@ -146,7 +122,6 @@ class HarnessRequestKey:
 
 
 ApprovalDecision = Literal["accept", "acceptForSession", "decline"]
-InputAnswers = tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -159,31 +134,10 @@ class HarnessApproval:
 
 
 @dataclass(frozen=True)
-class HarnessQuestion:
-    """Description of one Codex question, including whether Slack may display it."""
-    id: str
-    label: str
-    text: str
-    options: tuple[str, ...]
-    allow_other: bool
-    secret: bool
-
-    @property
-    def requires_choice(self) -> bool:
-        return bool(self.options) and not self.allow_other
-
-
-@dataclass(frozen=True)
-class HarnessQuestions:
-    """An immutable group of questions received in one request."""
-    questions: tuple[HarnessQuestion, ...]
-
-
-@dataclass(frozen=True)
 class HarnessRequestReceived(HarnessEvent):
     """A pending Codex request; no supported presentation is represented by None."""
     key: HarnessRequestKey
-    request: HarnessApproval | HarnessQuestions | None
+    request: HarnessApproval | None
 
 
 @dataclass(frozen=True)

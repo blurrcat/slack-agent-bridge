@@ -38,6 +38,7 @@ class SlackInboxTests(unittest.IsolatedAsyncioTestCase):
             ))
             reply = await anext(events)
             self.assertIsInstance(reply, SlackReplyPosted)
+            self.assertEqual(reply.workspace_id, "TWORKSPACE")
             self.assertEqual(reply.thread.channel_id, "COTHER")
             self.assertEqual(reply.thread.root_ts, "1.000000")
         self.assertEqual(socket.send_socket_mode_response.await_count, 3)

@@ -1,0 +1,17 @@
+[Unit]
+Description=Slack Agent Bridge
+
+[Service]
+Type=exec
+WorkingDirectory=%h/deployments/slack-agent-bridge/work
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge run
+Restart=on-failure
+RestartSec=5s
+# Use the bridge's Ctrl-C shutdown path before cleaning up remaining children.
+KillSignal=SIGINT
+KillMode=mixed
+SuccessExitStatus=130
+
+[Install]
+WantedBy=default.target
