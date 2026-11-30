@@ -41,6 +41,10 @@ Optional JSON fields:
   `["codex"]`. Do not include `app-server` or its stdio flags; the bridge
   appends `app-server --stdio`.
 - `codex_cwd`: working directory for Codex; by default it inherits yours.
+- `codex_developer_instructions`: a nonempty string appended to the bridge's
+  built-in Slack developer instructions when starting a new or replacement
+  session. Omit it or use `null` to keep just the built-in instructions.
+  This does not update existing sessions on resume.
 - `state_path`: path to the session snapshot file (see below for the default).
 
 Explicit `run` options override the corresponding JSON fields without

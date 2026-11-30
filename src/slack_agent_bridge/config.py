@@ -33,6 +33,7 @@ class Config:
     codex_args: tuple[str, ...] = ()
     codex_cwd: Path | None = None
     state_path: Path = field(default_factory=default_state_path)
+    codex_developer_instructions: str | None = None
 
 
 def load_config(args: Namespace) -> Config:
@@ -109,6 +110,9 @@ def parse_config(data: object) -> Config:
     state_path = data.get("state_path")
     if state_path is not None and (not isinstance(state_path, str) or not state_path.strip()):
         raise ConfigError("state_path must be a file path.")
+    instructions = data.get("codex_developer_instructions")
+    if instructions is not None and (not isinstance(instructions, str) or not instructions.strip()):
+        raise ConfigError("codex_developer_instructions must be a nonempty string.")
     return Config(
         inbox_channel_id=required("inbox_channel_id", ("C", "G")),
         owner_user_id=required("owner_user_id", ("U", "W")),
@@ -120,4 +124,5 @@ def parse_config(data: object) -> Config:
         codex_args=command[1:],
         codex_cwd=Path(cwd).expanduser() if cwd is not None else None,
         state_path=Path(state_path).expanduser() if state_path is not None else default_state_path(),
+        codex_developer_instructions=instructions,
     )

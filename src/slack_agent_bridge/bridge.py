@@ -121,7 +121,9 @@ class Bridge:
         """Claim an authorized Origin Message before starting its Agent Session."""
         if not self._store.accept_origin(event):
             return
-        session_id = await self._harness.start_session(developer_instructions=_session_instructions(event))
+        session_id = await self._harness.start_session(
+            developer_instructions=_session_instructions(event, self._config.codex_developer_instructions),
+        )
         if session_id is None:
             log.warning("Unable to open Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
             self._outbox.reply(event.thread, "Codex did not confirm the session start. Post a new message to try again.")
@@ -159,7 +161,9 @@ class Bridge:
 
     async def _restart_session(self, event: SlackReplyPosted) -> None:
         """Write the context request and the user's prompt in order without waiting for a turn."""
-        session_id = await self._harness.start_session(developer_instructions=_session_instructions(event))
+        session_id = await self._harness.start_session(
+            developer_instructions=_session_instructions(event, self._config.codex_developer_instructions),
+        )
         if session_id is None:
             log.warning("Unable to start a replacement Agent Session for %s/%s",
                         event.thread.channel_id, event.thread.root_ts)
@@ -334,9 +338,9 @@ def _failure_message(error: BaseException) -> str:
     return type(error).__name__
 
 
-def _session_instructions(event: SlackMessage) -> str:
+def _session_instructions(event: SlackMessage, extra: str | None) -> str:
     thread = event.thread
-    return (
+    instructions = (
         f"You are handling a request from a Slack thread in workspace {event.workspace_id}, "
         f"channel {thread.channel_id}, with root message timestamp {thread.root_ts}. "
         "Write normal responses in Markdown. The bridge posts your final response in that thread, "
@@ -347,6 +351,7 @@ def _session_instructions(event: SlackMessage) -> str:
         "If the response calls for a Slack canvas, list, file, or other rich Slack artifact, "
         "use Slack MCP and reference the artifact in your reply."
     )
+    return f"{instructions}\n\n{extra}" if extra is not None else instructions
 
 
 def _priming_prompt(reply: SlackReplyPosted) -> str:

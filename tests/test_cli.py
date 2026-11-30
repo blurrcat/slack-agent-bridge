@@ -64,6 +64,16 @@ class CodexConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "codex_command cannot be empty"):
             parse_config({**self.slack, "codex_command": []})
 
+    def test_config_accepts_optional_multiline_developer_instructions(self):
+        key = "codex_developer_instructions"
+        instructions = "Prefer concise replies.\nInclude test results."
+        self.assertIsNone(parse_config(self.slack).codex_developer_instructions)
+        self.assertIsNone(parse_config({**self.slack, key: None}).codex_developer_instructions)
+        self.assertEqual(parse_config({**self.slack, key: instructions}).codex_developer_instructions, instructions)
+        for invalid in ("", " \n", ["Prefer concise replies."]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, key):
+                parse_config({**self.slack, key: invalid})
+
 
 class RunTests(unittest.TestCase):
     def test_run_loads_config_without_creating_state_directory(self):

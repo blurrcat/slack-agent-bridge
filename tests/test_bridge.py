@@ -13,12 +13,13 @@ from unittest.mock import AsyncMock, patch
 from slack_sdk.socket_mode.request import SocketModeRequest
 
 from slack_agent_bridge.bridge import Bridge
-from slack_agent_bridge.config import Config
+from slack_agent_bridge.config import parse_config
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_slack_sessions_get_thread_context_in_developer_instructions(self):
-        async with running_bridge(mode="reject-second-start") as slack:
+        extra = "Prefer concise replies.\nInclude test results."
+        async with running_bridge(mode="reject-second-start", codex_developer_instructions=extra) as slack:
             await slack.message("1.000000", "new job")
             await slack.posted("1.000000", "codex-1: new job")
             await slack.message("2.000000", "second job")
@@ -34,6 +35,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(expected, instructions)
                 self.assertIn("Ask follow-up questions in your normal Slack reply", instructions)
                 self.assertIn("Do not use the structured question tool", instructions)
+                self.assertTrue(instructions.endswith("\n\n" + extra))
+
+    async def test_without_extra_instructions_the_slack_context_is_still_sent(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "new job")
+            await slack.posted("1.000000", "codex-1: new job")
+            params = json.loads(slack.harness_trace.with_suffix(".starts").read_text())
+            self.assertIn("Slack thread", params["developerInstructions"])
+            self.assertTrue(params["developerInstructions"].endswith("reference the artifact in your reply."))
 
     async def test_slow_prompt_ack_does_not_block_approval_in_another_session(self):
         async with running_bridge() as slack:
@@ -374,16 +384,26 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
 
 @asynccontextmanager
-async def running_bridge(*, before_write=None, mode="", state_path=None, save_interval=60):
+async def running_bridge(*, before_write=None, mode="", state_path=None, save_interval=60,
+                         codex_developer_instructions=None):
     slack = SlackHarness(before_write)
     with tempfile.TemporaryDirectory() as tmp:
         trace = Path(tmp) / "harness.log"
-        args = (str(Path(__file__).with_name("fake_codex.py")), str(trace), mode)
+        args = [str(Path(__file__).with_name("fake_codex.py")), str(trace)]
+        if mode:
+            args.append(mode)
         slack.harness_trace = trace
-        config = Config("CINBOX", "UOWNER", "xapp-test", "xoxb-test",
-                        frozenset({"UGUEST", "UOTHER"}), frozenset({"BFLOW", "BSELF"}),
-                        codex_binary=sys.executable, codex_args=args,
-                        state_path=state_path or Path(tmp) / "sessions.json")
+        config = parse_config({
+            "inbox_channel_id": "CINBOX",
+            "owner_user_id": "UOWNER",
+            "slack_app_token": "xapp-test",
+            "slack_bot_token": "xoxb-test",
+            "allowed_user_ids": ["UGUEST", "UOTHER"],
+            "allowed_bot_ids": ["BFLOW", "BSELF"],
+            "codex_command": [sys.executable, *args],
+            "state_path": str(state_path or Path(tmp) / "sessions.json"),
+            "codex_developer_instructions": codex_developer_instructions,
+        })
         with (
             patch("slack_agent_bridge.bridge._PERSIST_INTERVAL", save_interval),
             patch("slack_agent_bridge.bridge.AsyncWebClient", return_value=slack.web),
