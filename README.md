@@ -54,13 +54,13 @@ Post a new top-level message from an authorized sender. The bridge adds 👀
 when the Codex session opens and posts the first reply under that message.
 The Owner and any configured user or bot can reply in the thread to start
 a new turn or steer the current one. They can also use `!esc` to interrupt
-the current turn.
+the current turn without a bridge reply.
 
 Only the Owner can answer approval cards or close a session with `!done`
 or `!end`. Cards show up to three choices: **Approve once**, **Approve**
-(for this Codex session), and **Reject**. Bridge removes the buttons after
-an Owner click; Codex decides whether the request is still pending. Old
-buttons may remain visible after expiry or restart. Bridge rejects requests
+(for this Codex session), and **Reject**. Bridge deletes the card after
+a valid Owner click; Codex decides whether the request is still pending. Old
+cards may remain visible after expiry or restart. Bridge rejects requests
 that are too large to fit safely in a button.
 
 Closing requests an interrupt for the known active turn, adds ✅ to the
