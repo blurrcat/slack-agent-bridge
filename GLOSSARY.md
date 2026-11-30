@@ -5,7 +5,7 @@ The bridge connects Slack threads to a personal coding agent running on a laptop
 ## Language
 
 **Agent Inbox**:
-The dedicated Slack channel where authorized senders submit jobs to the configured harness.
+A dedicated Slack channel where authorized senders submit jobs to the Harness configured for that inbox.
 
 **Origin Message**:
 The message in the **Agent Inbox** that requests an **Agent Session**, either as a top-level prompt or as a request to join an existing Slack thread.

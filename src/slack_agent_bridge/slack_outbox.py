@@ -12,7 +12,7 @@ from aiohttp import ClientError
 from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.web.async_client import AsyncWebClient
 
-from .events import SlackApprovalCardPostFailed, SlackEvent, SlackThread
+from .events import HarnessRequestKey, SlackApprovalCardPostFailed, SlackEvent, SlackThread
 
 
 log = logging.getLogger(__name__)
@@ -37,10 +37,10 @@ class SlackOutbox:
         """Queue a threaded reply without waiting for Slack."""
         self._queue.put_nowait(_Reply(thread, text))
 
-    def post_card(self, thread: SlackThread, request_id: int | str, text: str,
+    def post_card(self, thread: SlackThread, key: HarnessRequestKey, text: str,
                   buttons: tuple[tuple[str, str, str], ...]) -> None:
         """Queue an approval card and report failure so Bridge can reject the request."""
-        self._queue.put_nowait(_Card(thread, request_id, text, buttons))
+        self._queue.put_nowait(_Card(thread, key, text, buttons))
 
     def delete_card(self, channel_id: str, message_ts: str) -> None:
         """Queue removal of the approval card from the thread."""
@@ -56,7 +56,7 @@ class SlackOutbox:
             except (SlackApiError, SlackRequestError, ClientError, OSError) as error:
                 log.warning("Slack %s failed (%s).", type(write).__name__, type(error).__name__)
                 if isinstance(write, _Card):
-                    publish(SlackApprovalCardPostFailed(write.request_id))
+                    publish(SlackApprovalCardPostFailed(write.thread.channel_id, write.key))
 
     async def _write(self, write: _Write) -> None:
         """Translate one queued command into Slack SDK calls."""
@@ -105,7 +105,7 @@ class _Reply:
 @dataclass(frozen=True)
 class _Card:
     thread: SlackThread
-    request_id: int | str
+    key: HarnessRequestKey
     text: str
     buttons: tuple[tuple[str, str, str], ...]
 

@@ -6,6 +6,8 @@ import asyncio
 import logging
 import secrets
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -60,13 +62,18 @@ class Bridge:
             bot_id = auth.get("bot_id")
 
             try:
-                async with Harness(config.codex_binary, config.codex_args, cwd=config.codex_cwd) as harness:
-                    await harness.initialize()
+                async with AsyncExitStack() as stack:
+                    self._harnesses: dict[str, Harness] = {}
+                    for channel, inbox in config.inboxes.items():
+                        binary, *args = inbox.codex_command
+                        log.info("Starting Harness for Agent Inbox %s", channel)
+                        harness = await stack.enter_async_context(Harness(binary, tuple(args), cwd=inbox.codex_cwd))
+                        await harness.initialize()
+                        self._harnesses[channel] = harness
                     self._approval_key = secrets.token_bytes(32)
                     socket = SocketModeClient(app_token=config.slack_app_token, web_client=web)
                     self._inbox = SlackInbox(socket)
                     self._outbox = SlackOutbox(web)
-                    self._harness = harness
                     self._store = self._restore_store(user_id, bot_id if isinstance(bot_id, str) else None)
                     await self._dispatch()
             except* (HarnessError, BridgeError, OSError, ClientError) as failures:
@@ -76,7 +83,8 @@ class Bridge:
         """Run dispatch, transport workers, and periodic snapshots."""
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(self._pump(self._inbox.events(), "Slack Inbox"))
-            tasks.create_task(self._pump(self._harness.events(), "Harness"))
+            for channel, harness in self._harnesses.items():
+                tasks.create_task(self._pump_harness(channel, harness))
             tasks.create_task(self._run_outbox())
             tasks.create_task(self._persist_store())
 
@@ -103,35 +111,49 @@ class Bridge:
                 await self._on_interaction(event)
             case SlackApprovalCardPostFailed():
                 await self._on_card_post_failed(event)
+            case _HarnessObservation(channel, observation):
+                await self._on_harness_event(channel, observation)
+            case _:
+                raise BridgeError(f"Unhandled event type: {type(event).__name__}.")
+
+    async def _on_harness_event(self, channel: str, event: HarnessEvent) -> None:
+        """Check the event source against the session's Slack route before applying it."""
+        if isinstance(event, HarnessRequestReceived):
+            await self._on_request_received(channel, event)
+            return
+        if isinstance(event, HarnessRequestResolved):
+            # Codex owns expiry; there is no local card state to retire.
+            return
+
+        thread = self._store.thread_for_session(event.session_id)
+        if thread is None or thread.channel_id != channel:
+            return
+
+        match event:
             case HarnessTurnStarted():
                 self._on_turn_started(event)
             case HarnessItemCompleted():
                 self._on_item_completed(event)
             case HarnessTurnCompleted():
                 self._on_turn_completed(event)
-            case HarnessRequestReceived():
-                await self._on_request_received(event)
-            case HarnessRequestResolved():
-                # Codex owns expiry; there is no local card state to retire.
-                pass
-            case _:
-                raise BridgeError(f"Unhandled event type: {type(event).__name__}.")
 
     async def _on_message_posted(self, event: SlackMessagePosted) -> None:
         """Claim an authorized Origin Message before starting its Agent Session."""
         if not self._store.accept_origin(event):
             return
-        session_id = await self._harness.start_session(
+        harness = self._harnesses[event.thread.channel_id]
+        session_id = await harness.start_session(
             developer_instructions=_session_instructions(event, self._config.codex_developer_instructions),
         )
         if session_id is None:
             log.warning("Unable to open Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
             self._outbox.reply(event.thread, "Codex did not confirm the session start. Post a new message to try again.")
             return
-        self._store.register_live(event.thread, session_id)
+        if not await self._attach_session(event.thread, session_id):
+            return
         self._outbox.started(event.thread)
         log.info("Opened Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
-        await self._harness.send_message(session_id, event.text)
+        await harness.send_message(session_id, event.text)
 
     async def _on_reply_posted(self, event: SlackReplyPosted) -> None:
         """Execute the store's routing decision for this reply."""
@@ -145,23 +167,31 @@ class Bridge:
             case CloseSession(session_id, turn_id):
                 await self._close_session(event.thread, session_id, turn_id)
             case InterruptTurn(session_id, turn_id):
-                await self._harness.interrupt(session_id, turn_id)
+                await self._harnesses[event.thread.channel_id].interrupt(session_id, turn_id)
             case SendPrompt(session_id):
-                await self._harness.send_message(session_id, event.text)
+                await self._harnesses[event.thread.channel_id].send_message(session_id, event.text)
             case None:
                 pass
 
     async def _resume_or_replace(self, event: SlackReplyPosted, session_id: str) -> None:
-        if await self._harness.resume_session(session_id):
-            self._store.register_live(event.thread, session_id)
+        channel = event.thread.channel_id
+        existing = self._store.thread_for_session(session_id)
+        if existing is not None and existing.channel_id == channel:
+            self._report_duplicate_session(event.thread)
+            return
+        harness = self._harnesses[channel]
+        if await harness.resume_session(session_id):
+            if not await self._attach_session(event.thread, session_id):
+                return
             log.info("Resumed Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
-            await self._harness.send_message(session_id, event.text)
+            await harness.send_message(session_id, event.text)
         else:
             await self._restart_session(event)
 
     async def _restart_session(self, event: SlackReplyPosted) -> None:
         """Write the context request and the user's prompt in order without waiting for a turn."""
-        session_id = await self._harness.start_session(
+        harness = self._harnesses[event.thread.channel_id]
+        session_id = await harness.start_session(
             developer_instructions=_session_instructions(event, self._config.codex_developer_instructions),
         )
         if session_id is None:
@@ -169,9 +199,24 @@ class Bridge:
                         event.thread.channel_id, event.thread.root_ts)
             self._outbox.reply(event.thread, "Codex could not start a replacement session. Your prompt was not run.")
             return
-        self._store.register_live(event.thread, session_id)
-        await self._harness.send_message(session_id, _priming_prompt(event))
-        await self._harness.send_message(session_id, event.text)
+        if not await self._attach_session(event.thread, session_id):
+            return
+        await harness.send_message(session_id, _priming_prompt(event))
+        await harness.send_message(session_id, event.text)
+
+    async def _attach_session(self, thread: SlackThread, session_id: str) -> bool:
+        if self._store.register_live(thread, session_id):
+            return True
+        existing = self._store.thread_for_session(session_id)
+        if existing is not None and existing.channel_id != thread.channel_id:
+            # Don't unsubscribe if this is the same Harness as the already-live session.
+            await self._harnesses[thread.channel_id].stop_session(session_id)
+        self._report_duplicate_session(thread)
+        return False
+
+    def _report_duplicate_session(self, thread: SlackThread) -> None:
+        log.error("Rejected duplicate live Codex session ID in Agent Inbox %s", thread.channel_id)
+        self._outbox.reply(thread, "Codex returned a duplicate session ID. Your prompt was not run.")
 
     def _on_reaction_added(self, _event: SlackReactionAdded) -> None:
         # Reactions are observations, not commands.
@@ -183,20 +228,25 @@ class Bridge:
 
     async def _on_interaction(self, event: SlackInteractionReceived) -> None:
         """Accept only Owner clicks with a signed decision for this connection."""
-        if event.user_id != self._config.owner_user_id or event.channel_id != self._config.inbox_channel_id:
+        if event.user_id != self._config.owner_user_id or event.channel_id not in self._harnesses:
             return
         approval = decode_approval(self._approval_key, event.value)
         if approval is None or event.action_id != f"bridge:{approval.decision}":
             return
-        if self._store.thread_for_session(approval.session_id) is not None:
-            # A cast does not confirm that Codex accepted the click; it may already be stale.
-            await self._harness.answer_request(
-                approval.request_id, approval.decision, permissions_json=approval.permissions_json,
-            )
+        thread = self._store.thread_for_session(approval.session_id)
+        if thread is None or thread.channel_id != event.channel_id:
+            return
+        # A cast does not confirm that Codex accepted the click; it may already be stale.
+        await self._harnesses[thread.channel_id].answer_request(
+            approval.request_id, approval.decision, permissions_json=approval.permissions_json,
+        )
         self._outbox.delete_card(event.channel_id, event.message_ts)
 
     async def _on_card_post_failed(self, event: SlackApprovalCardPostFailed) -> None:
-        await self._harness.reject_request(event.request_id)
+        # The card already captured its source channel; routing may have changed since it was queued.
+        log.warning("Rejecting approval %s for session %s in Agent Inbox %s after card post failed",
+                    event.key.request_id, event.key.session_id, event.channel_id)
+        await self._harnesses[event.channel_id].reject_request(event.key.request_id)
 
     def _on_turn_started(self, event: HarnessTurnStarted) -> None:
         self._store.record_turn_started(event)
@@ -211,17 +261,18 @@ class Bridge:
         if thread is not None and event.status not in {"completed", "interrupted"}:
             self._outbox.reply(thread, "Codex did not complete a text reply.")
 
-    async def _on_request_received(self, event: HarnessRequestReceived) -> None:
+    async def _on_request_received(self, channel: str, event: HarnessRequestReceived) -> None:
         """Show only supported approval decisions, with no retained card state."""
         thread = self._store.thread_for_session(event.key.session_id)
         request = event.request
-        if thread is None or request is None:
-            await self._harness.reject_request(event.key.request_id)
+        harness = self._harnesses[channel]
+        if thread is None or thread.channel_id != channel or request is None:
+            await harness.reject_request(event.key.request_id)
             return
         if request.kind == "command" and not any(
             label in {"Command", "Network request"} and value for label, value in request.details
         ):
-            await self._harness.reject_request(event.key.request_id)
+            await harness.reject_request(event.key.request_id)
             return
 
         buttons = []
@@ -232,22 +283,23 @@ class Bridge:
             value = encode_approval(self._approval_key, approval)
             buttons.append((f"bridge:{decision}", label, value))
         if not buttons:
-            await self._harness.reject_request(event.key.request_id)
+            await harness.reject_request(event.key.request_id)
             return
         if any(len(value) > MAX_BUTTON_VALUE for _, _, value in buttons):
-            await self._harness.reject_request(event.key.request_id)
+            await harness.reject_request(event.key.request_id)
             self._outbox.reply(thread, "This approval request is too large for a Slack button and was rejected.")
             return
 
         text = "\n".join((f"Codex requests approval for {request.kind}.",
                           *(f"{label}: {value}" for label, value in request.details)))
-        self._outbox.post_card(thread, event.key.request_id, text, tuple(buttons))
+        self._outbox.post_card(thread, event.key, text, tuple(buttons))
 
     async def _close_session(self, thread: SlackThread, session_id: str, turn_id: str | None) -> None:
         """Send any interrupt and unsubscribe before dropping live routing."""
+        harness = self._harnesses[thread.channel_id]
         if turn_id is not None:
-            await self._harness.interrupt(session_id, turn_id)
-        await self._harness.stop_session(session_id)
+            await harness.interrupt(session_id, turn_id)
+        await harness.stop_session(session_id)
         self._finish_close(thread)
 
     def _finish_close(self, thread: SlackThread) -> None:
@@ -278,7 +330,7 @@ class Bridge:
         try:
             store = SessionStore.deserialize(
                 path.read_text(encoding="utf-8"),
-                inbox_channel_id=config.inbox_channel_id, owner_user_id=config.owner_user_id,
+                inbox_channel_ids=frozenset(config.inboxes), owner_user_id=config.owner_user_id,
                 bot_user_id=bot_user_id, bot_id=bot_id,
                 allowed_user_ids=config.allowed_user_ids, allowed_bot_ids=config.allowed_bot_ids,
             )
@@ -291,7 +343,7 @@ class Bridge:
             return store
 
         return SessionStore(
-            inbox_channel_id=config.inbox_channel_id, owner_user_id=config.owner_user_id,
+            inbox_channel_ids=frozenset(config.inboxes), owner_user_id=config.owner_user_id,
             bot_user_id=bot_user_id, bot_id=bot_id,
             allowed_user_ids=config.allowed_user_ids, allowed_bot_ids=config.allowed_bot_ids,
         )
@@ -315,13 +367,24 @@ class Bridge:
             self._queue.put_nowait(event)
         raise BridgeError(f"{name} event stream ended unexpectedly.")
 
+    async def _pump_harness(self, channel: str, harness: Harness) -> None:
+        async for event in harness.events():
+            self._queue.put_nowait(_HarnessObservation(channel, event))
+        raise BridgeError(f"Harness event stream for {channel} ended unexpectedly.")
+
     async def _run_outbox(self) -> None:
         """Treat an ended Outbox worker as a process failure, not a failed Slack write."""
         await self._outbox.run(self._queue.put_nowait)
         raise BridgeError("Slack Outbox worker ended unexpectedly.")
 
 
-BridgeEvent = SlackEvent | HarnessEvent
+@dataclass(frozen=True)
+class _HarnessObservation:
+    channel_id: str
+    event: HarnessEvent
+
+
+BridgeEvent = SlackEvent | _HarnessObservation
 
 
 _BUTTONS: tuple[tuple[ApprovalDecision, str], ...] = (

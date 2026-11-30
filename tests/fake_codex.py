@@ -121,13 +121,14 @@ for line in sys.stdin:
                 file.write("started\n")
             with Path(args[0]).with_suffix(".starts").open("a") as file:
                 file.write(json.dumps(params) + "\n")
-        result = {"thread": {"id": f"codex-{next(threads)}"}}
+        prefix = "second" if mode.startswith("second") else "codex"
+        result = {"thread": {"id": f"{prefix}-{next(threads)}"}}
     elif method == "thread/resume":
         thread_id = params["threadId"]
         if args:
             with Path(args[0]).open("a") as file:
                 file.write(f"resumed: {thread_id}\n")
-        if mode == "resume-wrong-id":
+        if mode in {"resume-wrong-id", "second-reject-resume"}:
             send({"id": message["id"], "error": {
                 "code": -32600, "message": "no rollout found for thread id other-thread",
             }})
@@ -229,6 +230,8 @@ for line in sys.stdin:
                         }],
                     },
                 })
+        elif prompt == "launcher":
+            completed(thread, turn, f"{Path.cwd().name}:{mode}")
         else:
             # Notifications can arrive before the turn/start response.
             completed(thread, turn, f"{thread}: {prompt}")

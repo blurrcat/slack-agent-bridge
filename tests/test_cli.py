@@ -40,14 +40,38 @@ class CodexConfigTests(unittest.TestCase):
             "slack_bot_token": "xoxb-example",
         }
 
-    def test_config_splits_command_for_the_harness(self):
+    def test_legacy_config_normalizes_to_one_inbox(self):
         defaults = parse_config(self.slack)
-        self.assertEqual(defaults.codex_binary, "codex")
-        self.assertEqual(defaults.codex_args, ())
+        self.assertEqual(defaults.inboxes["CINBOX"].codex_command, ("codex",))
         command = ["/opt/codex", "-c", 'model="example"']
         config = parse_config({**self.slack, "codex_command": command})
-        self.assertEqual(config.codex_binary, "/opt/codex")
-        self.assertEqual(config.codex_args, ("-c", 'model="example"'))
+        self.assertEqual(config.inboxes["CINBOX"].codex_command, tuple(command))
+
+    def test_multiple_inboxes_override_or_inherit_global_launch_settings(self):
+        data = {key: value for key, value in self.slack.items() if key != "inbox_channel_id"}
+        config = parse_config({
+            **data,
+            "codex_command": ["codex-default", "--default"],
+            "codex_cwd": "/work/default",
+            "inboxes": {
+                "CDEFAULT": {},
+                "GCUSTOM": {"codex_cwd": "~/custom", "codex_command": ["codex-custom", "--custom"]},
+            },
+        })
+        self.assertEqual(set(config.inboxes), {"CDEFAULT", "GCUSTOM"})
+        self.assertEqual(config.inboxes["CDEFAULT"].codex_command, ("codex-default", "--default"))
+        self.assertEqual(config.inboxes["CDEFAULT"].codex_cwd, Path("/work/default"))
+        self.assertEqual(config.inboxes["GCUSTOM"].codex_command, ("codex-custom", "--custom"))
+        self.assertEqual(config.inboxes["GCUSTOM"].codex_cwd, Path.home() / "custom")
+
+    def test_invalid_inboxes_are_rejected(self):
+        data = {key: value for key, value in self.slack.items() if key != "inbox_channel_id"}
+        for invalid in (None, {}, [], {"INVALID": {}}, {"CFOO": []}, {"CFOO": {"codex_command": []}},
+                        {"CFOO": {"codex_cwd": ""}}, {"CFOO": {"owner_user_id": "UOTHER"}}):
+            with self.subTest(inboxes=invalid), self.assertRaisesRegex(ConfigError, "inboxes"):
+                parse_config({**data, "inboxes": invalid})
+        with self.assertRaisesRegex(ConfigError, "inbox_channel_id.*inboxes"):
+            parse_config({**self.slack, "inboxes": {"CFOO": {}}})
 
     def test_default_state_path_uses_xdg_or_home(self):
         with tempfile.TemporaryDirectory() as home:
