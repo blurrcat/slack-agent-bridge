@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from slack_agent_bridge.cli import main
+from slack_agent_bridge.config import ConfigError, parse_config
 
 
 class InitTests(unittest.TestCase):
@@ -30,8 +31,42 @@ class InitTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
 
 
+class CodexConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.slack = {
+            "inbox_channel_id": "CINBOX",
+            "owner_user_id": "UOWNER",
+            "slack_app_token": "xapp-example",
+            "slack_bot_token": "xoxb-example",
+        }
+
+    def test_config_splits_command_for_the_harness(self):
+        defaults = parse_config(self.slack)
+        self.assertEqual(defaults.codex_binary, "codex")
+        self.assertEqual(defaults.codex_args, ())
+        command = ["/opt/codex", "-c", 'model="example"']
+        config = parse_config({**self.slack, "codex_command": command})
+        self.assertEqual(config.codex_binary, "/opt/codex")
+        self.assertEqual(config.codex_args, ("-c", 'model="example"'))
+
+    def test_default_state_path_uses_xdg_or_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            for xdg, expected in (("relative", root / ".local" / "state"), (str(root / "xdg"), root / "xdg")):
+                with self.subTest(xdg=xdg), patch.dict(os.environ, {"HOME": home, "XDG_STATE_HOME": xdg}):
+                    self.assertEqual(parse_config(self.slack).state_path, expected / "slack-agent-bridge/sessions.json")
+
+    def test_config_rejects_an_empty_state_path(self):
+        with self.assertRaisesRegex(ConfigError, "state_path must be a file path"):
+            parse_config({**self.slack, "state_path": ""})
+
+    def test_config_rejects_an_empty_command(self):
+        with self.assertRaisesRegex(ConfigError, "codex_command cannot be empty"):
+            parse_config({**self.slack, "codex_command": []})
+
+
 class RunTests(unittest.TestCase):
-    def test_state_path_is_independent_of_config_path(self):
+    def test_run_loads_config_without_creating_state_directory(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
             config = root / "custom.json"
@@ -41,18 +76,46 @@ class RunTests(unittest.TestCase):
                 "slack_app_token": "xapp-example",
                 "slack_bot_token": "xoxb-example",
             }))
-            for xdg, base in (
-                ("", root / ".local/state"),
-                ("relative", root / ".local/state"),
-                (str(root / "custom-state"), root / "custom-state"),
+            state = root / "state"
+            with (
+                patch.dict(os.environ, {"HOME": home, "XDG_STATE_HOME": str(state)}),
+                patch("slack_agent_bridge.cli.Bridge", autospec=True) as bridge,
             ):
-                with (
-                    self.subTest(xdg=xdg),
-                    patch.dict(os.environ, {"HOME": home, "XDG_STATE_HOME": xdg}),
-                    patch("slack_agent_bridge.cli.serve") as serve,
-                ):
-                    self.assertEqual(main(["run", "--config", str(config)]), 0)
-                    assert serve.await_args is not None
-                    expected = base / "slack-agent-bridge/state.sqlite3"
-                    self.assertEqual(serve.await_args.args[1], expected)
-                    self.assertTrue(expected.parent.is_dir())
+                self.assertEqual(main(["run", "--config", str(config)]), 0)
+                bridge.assert_called_once_with(parse_config(json.loads(config.read_text())))
+                bridge.return_value.run.assert_awaited_once_with()
+                self.assertFalse(state.exists())
+
+    def test_run_arguments_override_file_values_before_validation(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            config = root / ".config/slack-agent-bridge/config.json"
+            config.parent.mkdir(parents=True)
+            data = {
+                "inbox_channel_id": "bad old value",
+                "owner_user_id": "UOWNER",
+                "slack_app_token": "xapp-example",
+                "slack_bot_token": "xoxb-example",
+                "allowed_user_ids": ["UOLD"],
+                "allowed_bot_ids": ["BFLOW"],
+                "codex_command": ["old-codex"],
+                "codex_cwd": "~/repo",
+                "state_path": "~/old-snapshot.json",
+            }
+            original = json.dumps(data)
+            config.write_text(original)
+            with patch.dict(os.environ, {"HOME": home}), patch("slack_agent_bridge.cli.Bridge", autospec=True) as bridge:
+                self.assertEqual(main([
+                    "run", "--inbox-channel-id", "CINBOX", "--allowed-user-ids",
+                    "--state-path", "~/new-snapshot.json",
+                    "--codex-command", "new-codex", "-c", 'model="example"',
+                ]), 0)
+                expected = parse_config({
+                    **data, "inbox_channel_id": "CINBOX", "allowed_user_ids": [],
+                    "codex_command": ["new-codex", "-c", 'model="example"'],
+                    "state_path": "~/new-snapshot.json",
+                })
+                self.assertEqual(expected.state_path, root / "new-snapshot.json")
+                bridge.assert_called_once_with(expected)
+                bridge.return_value.run.assert_awaited_once_with()
+            self.assertEqual(config.read_text(), original)

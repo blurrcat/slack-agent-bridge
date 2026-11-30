@@ -2,15 +2,23 @@ import getpass
 import json
 import os
 import warnings
+from argparse import Namespace
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
-DEFAULT_CODEX_COMMAND = ("codex", "app-server")
+DEFAULT_CODEX_BINARY = "codex"
 
 
 class ConfigError(ValueError):
     pass
+
+
+def default_state_path() -> Path:
+    state_home = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not state_home.is_absolute():
+        state_home = Path.home() / ".local" / "state"
+    return state_home / "slack-agent-bridge" / "sessions.json"
 
 
 @dataclass(frozen=True)
@@ -21,8 +29,30 @@ class Config:
     slack_bot_token: str = field(repr=False)
     allowed_user_ids: frozenset[str] = frozenset()
     allowed_bot_ids: frozenset[str] = frozenset()
-    codex_command: tuple[str, ...] = DEFAULT_CODEX_COMMAND
+    codex_binary: str = DEFAULT_CODEX_BINARY
+    codex_args: tuple[str, ...] = ()
     codex_cwd: Path | None = None
+    state_path: Path = field(default_factory=default_state_path)
+
+
+def load_config(args: Namespace) -> Config:
+    """Merge explicit run arguments over the JSON file, then validate the result."""
+    path = args.config.expanduser() if args.config is not None else default_path()
+    try:
+        with path.open() as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        raise ConfigError(f"No configuration at {path}. Run slack-agent-bridge init first.") from None
+    except (json.JSONDecodeError, UnicodeError):
+        raise ConfigError(f"Invalid JSON configuration at {path}.") from None
+
+    if not isinstance(data, dict):
+        raise ConfigError("Configuration must be a JSON object.")
+    overrides = {
+        key: value for key, value in vars(args).items()
+        if key not in {"command", "config"} and value is not None
+    }
+    return parse_config(data | overrides)
 
 
 def init_config(path: Path) -> None:
@@ -50,16 +80,6 @@ def init_config(path: Path) -> None:
         file.write("\n")
 
 
-def load_config(path: Path) -> Config:
-    try:
-        with path.open() as file:
-            return parse_config(json.load(file))
-    except FileNotFoundError:
-        raise ConfigError(f"No configuration at {path}. Run slack-agent-bridge init first.") from None
-    except (json.JSONDecodeError, UnicodeError):
-        raise ConfigError(f"Invalid JSON configuration at {path}.") from None
-
-
 def default_path() -> Path:
     return Path.home() / ".config" / "slack-agent-bridge" / "config.json"
 
@@ -80,12 +100,15 @@ def parse_config(data: object) -> Config:
             raise ConfigError(f"{key} must be an array of nonempty strings.")
         return tuple(value)
 
-    command = strings("codex_command", DEFAULT_CODEX_COMMAND)
+    command = strings("codex_command", (DEFAULT_CODEX_BINARY,))
     if not command:
         raise ConfigError("codex_command cannot be empty.")
     cwd = data.get("codex_cwd")
     if cwd is not None and (not isinstance(cwd, str) or not cwd.strip()):
         raise ConfigError("codex_cwd must be a directory path.")
+    state_path = data.get("state_path")
+    if state_path is not None and (not isinstance(state_path, str) or not state_path.strip()):
+        raise ConfigError("state_path must be a file path.")
     return Config(
         inbox_channel_id=required("inbox_channel_id", ("C", "G")),
         owner_user_id=required("owner_user_id", ("U", "W")),
@@ -93,6 +116,8 @@ def parse_config(data: object) -> Config:
         slack_bot_token=required("slack_bot_token", ("xoxb-",)),
         allowed_user_ids=frozenset(strings("allowed_user_ids")),
         allowed_bot_ids=frozenset(strings("allowed_bot_ids")),
-        codex_command=command,
+        codex_binary=command[0],
+        codex_args=command[1:],
         codex_cwd=Path(cwd).expanduser() if cwd is not None else None,
+        state_path=Path(state_path).expanduser() if state_path is not None else default_state_path(),
     )

@@ -37,43 +37,53 @@ Optional JSON fields:
 
 - `allowed_user_ids`: array of additional Slack user IDs.
 - `allowed_bot_ids`: array of Slack **bot** IDs, not app or bot-user IDs.
-- `codex_command`: executable and argument array, by default
-  `["codex", "app-server"]`. Keep the app server on its stdio transport.
+- `codex_command`: executable followed by optional launcher arguments; defaults to
+  `["codex"]`. Do not include `app-server` or its stdio flags; the bridge
+  appends `app-server --stdio`.
 - `codex_cwd`: working directory for Codex; by default it inherits yours.
+- `state_path`: path to the session snapshot file (see below for the default).
+
+Explicit `run` options override the corresponding JSON fields without
+rewriting the file. Use `--inbox-channel-id`, `--owner-user-id`,
+`--allowed-user-ids`, `--allowed-bot-ids`, `--codex-cwd`, `--state-path`, or
+`--codex-command`. Allowlist options replace the whole list; pass the
+option with no IDs to clear it. Put `--codex-command` last because it takes
+the executable and all remaining arguments. Keep Slack tokens in the file.
 
 Post a new top-level message from an authorized sender. The bridge adds 👀
 when the Codex session opens and posts the first reply under that message.
-Reply in the thread to start a new turn, or steer the current turn if Codex
-is still working. Only the owner or the human who submitted the job can
-prompt or use `!esc`. The hourglass marks a running turn. Tool summaries
-show the type of action and its outcome, not raw output.
+The Owner and any configured user or bot can reply in the thread to start
+a new turn or steer the current one. They can also use `!esc` to interrupt
+the current turn without a bridge reply.
 
-Only the owner can use approval or input controls and close a session with
-`!done` or `!end`. Approval cards offer **Approve once**, **Approve for session**,
-or **Decline**. Session approvals are handled by Codex, not stored by the bridge.
-Closing interrupts active work, adds ✅ to the initial request, and posts “Bye.”
-Slack is not used for secret inputs. Joined threads are not yet supported.
+Only the Owner can answer approval cards or close a session with `!done`
+or `!end`. Cards show up to three choices: **Approve once**, **Approve**
+(for this Codex session), and **Reject**. Bridge deletes the card after
+a valid Owner click; Codex decides whether the request is still pending. Old
+cards may remain visible after expiry or restart. Bridge rejects requests
+that are too large to fit safely in a button.
 
-### Continue an inbox session after restart
+Closing requests an interrupt for the known active turn, adds ✅ to the
+initial request, and posts “Bye.” Codex asks follow-up questions as normal
+Slack replies, not modal forms. Slack is not used for secret inputs. Joined
+threads are not yet supported.
 
-Send a new reply in the same Slack thread to resume its mapped Codex session.
-The bridge does not scan for missed jobs or retry a prompt whose outcome is
-unknown. If the bridge reports that Codex did not confirm a reply, check for
-side effects before sending a new prompt.
+### Restarting the bridge
 
-If Codex confirms the session is missing, the bridge opens a replacement in
-the same thread and asks it to recover context before running the new prompt.
-If the SQLite mapping is gone, the bridge first checks that the root message
-was posted by an authorized inbox initiator. The replacement Codex agent
-uses its configured Slack MCP tools to read the private thread. The bridge
-submits the new prompt only after the agent confirms it read the history.
-If it cannot confirm recovery, the bridge reports that in Slack and does
-not run the new prompt.
-The SQLite database uses WAL and lives at
-`$XDG_STATE_HOME/slack-agent-bridge/state.sqlite3` (default:
-`~/.local/state/slack-agent-bridge/state.sqlite3`). The `--config` flag does
-not change this path. Run only one instance per inbox. Stop the bridge
-before copying its database to another host.
+Bridge saves changed thread mappings and close markers once a minute to
+the file set by `state_path`. If unset, it uses
+`$XDG_STATE_HOME/slack-agent-bridge/sessions.json` (default:
+`~/.local/state/slack-agent-bridge/sessions.json`). It loads the latest
+snapshot at startup. If the file is missing or unreadable, Bridge starts
+empty. Changes made since the last successful save may be lost on restart.
+
+An authorized reply to a restored open thread first tries to resume its
+Codex session. If that fails, Bridge starts a replacement and asks Codex
+to recover context from the Slack thread. Closed or unknown threads remain
+ignored, and Bridge does not scan Slack history for missed work. Slack
+redelivering a follow-up may cause it to run again.
+
+Run only one bridge per inbox and snapshot file.
 
 ## Deploy separately from your dev checkout
 
@@ -96,29 +106,45 @@ If you haven't configured the bridge already, run the deployed CLI's
 ~/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge init
 ```
 
-Start the deployed CLI in its own tmux session. Running from `work/` keeps
+Run the deployed CLI as a systemd user service. Running from `work/` keeps
 Codex's default working directory separate from the deployed code. Set
-`codex_cwd` in the config to work in a specific project instead.
+`codex_cwd` in the config to work in a specific project instead. The unit
+sets a basic `PATH` for common Codex CLI install locations; adjust it if your
+Codex executable lives elsewhere (or set an absolute executable in
+`codex_command`).
+
+If migrating from tmux, finish active Slack sessions and stop the old bridge
+before starting the service.
 
 ```sh
-tmux new-session -d -s slack-agent-bridge \
-  -c ~/deployments/slack-agent-bridge/work \
-  ~/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge run
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user enable --now slack-agent-bridge.service
 ```
 
-Use `tmux attach -t slack-agent-bridge` to view logs, or
-`tmux switch-client -t slack-agent-bridge` if you're already in tmux.
-Check for `Listening in …`. Detaching leaves the bridge running; pressing
-Ctrl-C stops it. This setup does not start automatically after a reboot.
+Check the service with `systemctl --user status slack-agent-bridge.service`.
+Follow logs with `journalctl --user -u slack-agent-bridge.service -f` and
+look for `Connected to Slack Socket Mode.`. Stop it with
+`systemctl --user stop slack-agent-bridge.service`; disable automatic starts
+with `systemctl --user disable slack-agent-bridge.service`. To have the user
+service start at boot even when you are not logged in, enable lingering with
+`loginctl enable-linger "$USER"`.
 
 To upgrade, **stop the running bridge first**, then pull and sync the
-deployment checkout and run the same tmux start command. The config and
-SQLite state stay in place. Existing sessions resume on the next authorized
-reply, not at startup.
+deployment checkout. Reinstall the unit to pick up any changes. The config
+and JSON snapshot stay in place. A subsequent authorized reply resumes a
+saved session when possible. Deployments upgrading from SQLite must export
+their session mappings and close markers to the JSON snapshot before startup.
 
 ```sh
+systemctl --user stop slack-agent-bridge.service
 git -C ~/deployments/slack-agent-bridge/checkout pull --ff-only origin main
 uv --directory ~/deployments/slack-agent-bridge/checkout sync --locked --no-dev
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user start slack-agent-bridge.service
 ```
 
 ## Tests

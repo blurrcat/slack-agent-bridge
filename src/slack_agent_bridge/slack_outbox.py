@@ -1,0 +1,134 @@
+"""FIFO worker for the Bridge's outbound Slack operations."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from aiohttp import ClientError
+from slack_sdk.errors import SlackApiError, SlackRequestError
+from slack_sdk.web.async_client import AsyncWebClient
+
+from .events import SlackApprovalCardPostFailed, SlackEvent, SlackThread
+
+
+log = logging.getLogger(__name__)
+_MARKDOWN_TEXT_LIMIT = 12_000
+
+
+class SlackOutbox:
+    """Enqueue casts synchronously and run all Web API calls in one worker."""
+    def __init__(self, web: AsyncWebClient):
+        self._web = web
+        self._queue: asyncio.Queue[_Write] = asyncio.Queue()
+
+    def started(self, thread: SlackThread) -> None:
+        """Queue the acceptance reaction after the Agent Session opens."""
+        self._queue.put_nowait(_Reaction(thread, "eyes"))
+
+    def closed(self, thread: SlackThread) -> None:
+        """Queue the close reaction; a subsequent farewell will follow it in FIFO order."""
+        self._queue.put_nowait(_Reaction(thread, "white_check_mark"))
+
+    def reply(self, thread: SlackThread, text: str) -> None:
+        """Queue a threaded reply without waiting for Slack."""
+        self._queue.put_nowait(_Reply(thread, text))
+
+    def post_card(self, thread: SlackThread, request_id: int | str, text: str,
+                  buttons: tuple[tuple[str, str, str], ...]) -> None:
+        """Queue an approval card and report failure so Bridge can reject the request."""
+        self._queue.put_nowait(_Card(thread, request_id, text, buttons))
+
+    def delete_card(self, channel_id: str, message_ts: str) -> None:
+        """Queue removal of the approval card from the thread."""
+        self._queue.put_nowait(_DeleteCard(channel_id, message_ts))
+
+    async def run(self, publish: Callable[[SlackEvent], None]) -> None:
+        """Execute one command at a time and publish only outcomes that change Bridge policy."""
+        while True:
+            write = await self._queue.get()
+            try:
+                async with asyncio.timeout(8):
+                    await self._write(write)
+            except (SlackApiError, SlackRequestError, ClientError, OSError) as error:
+                log.warning("Slack %s failed (%s).", type(write).__name__, type(error).__name__)
+                if isinstance(write, _Card):
+                    publish(SlackApprovalCardPostFailed(write.request_id))
+
+    async def _write(self, write: _Write) -> None:
+        """Translate one queued command into Slack SDK calls."""
+        match write:
+            case _Reaction(thread, emoji):
+                await self._web.reactions_add(channel=thread.channel_id, timestamp=thread.root_ts, name=emoji)
+            case _Reply(thread, text):
+                # Escape Slack's special tags without breaking Markdown quotes and links.
+                markdown = re.sub(r"<([@!#][^<>\n]*)>", r"&lt;\1&gt;", text)
+                # Slack's SDK omits None arguments; use text only for oversized replies.
+                fits = len(markdown) <= _MARKDOWN_TEXT_LIMIT
+                await self._web.chat_postMessage(
+                    channel=thread.channel_id, thread_ts=thread.root_ts,
+                    markdown_text=markdown if fits else None,
+                    text=None if fits else _escape(text),
+                    unfurl_links=False, unfurl_media=False,
+                )
+            case _Card(thread, _, text, buttons):
+                await self._web.chat_postMessage(
+                    channel=thread.channel_id, thread_ts=thread.root_ts,
+                    text="Codex needs the bridge owner's input.", unfurl_links=False, unfurl_media=False,
+                    blocks=[
+                        {"type": "section", "text": _plain(_preview(text))},
+                        {"type": "actions", "elements": [
+                            {"type": "button", "action_id": action, "text": _plain(label), "value": value}
+                            for action, label, value in buttons
+                        ]},
+                    ],
+                )
+            case _DeleteCard(channel_id, message_ts):
+                await self._web.chat_delete(channel=channel_id, ts=message_ts)
+
+
+@dataclass(frozen=True)
+class _Reaction:
+    thread: SlackThread
+    emoji: str
+
+
+@dataclass(frozen=True)
+class _Reply:
+    thread: SlackThread
+    text: str
+
+
+@dataclass(frozen=True)
+class _Card:
+    thread: SlackThread
+    request_id: int | str
+    text: str
+    buttons: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
+class _DeleteCard:
+    channel_id: str
+    message_ts: str
+
+
+_Write = _Reaction | _Reply | _Card | _DeleteCard
+
+
+def _plain(text: str) -> dict[str, str]:
+    return {"type": "plain_text", "text": text}
+
+
+def _preview(text: str) -> str:
+    """Fit approval details into Slack's section limit with an explicit truncation marker."""
+    suffix = "\n\n[Approval details trimmed]"
+    return text if len(text) <= 3000 else text[:3000 - len(suffix)] + suffix
+
+
+def _escape(text: str) -> str:
+    # Escape Slack's control characters for the legacy text field.
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

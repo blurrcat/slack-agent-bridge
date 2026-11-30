@@ -11,10 +11,10 @@ The dedicated Slack channel where authorized senders submit jobs to the configur
 The message in the **Agent Inbox** that requests an **Agent Session**, either as a top-level prompt or as a request to join an existing Slack thread.
 
 **Authorized Initiator**:
-The **Owner**, or a Slack user or bot explicitly configured to submit jobs in the **Agent Inbox**.
+The **Owner**, or a Slack user or bot explicitly configured to submit jobs and send follow-up prompts in the **Agent Inbox**.
 
 **Session Thread**:
-The Slack thread where an **Agent Session** receives prompts and posts replies. For an inbox job, it belongs to the **Origin Message**, and the **Owner** and the initiating human can prompt it. For a **Joined Thread**, participants prompt it by mentioning the bot. The thread stays the same if the **Agent Session** has to be replaced.
+The Slack thread where an **Agent Session** receives prompts and posts replies. For an inbox job, it belongs to the **Origin Message**, and any **Authorized Initiator** can prompt it. For a **Joined Thread**, participants prompt it by mentioning the bot. The thread stays the same if the **Agent Session** has to be replaced.
 
 **Joined Thread**:
 An existing Slack thread selected for collaboration with a new **Agent Session**. Mentions of the agent are prompts; ordinary conversation is not.
