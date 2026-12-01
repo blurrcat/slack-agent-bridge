@@ -42,8 +42,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "new job")
             await slack.posted("1.000000", "codex-1: new job")
             params = json.loads(slack.harness_trace.with_suffix(".starts").read_text())
-            self.assertIn("Slack thread", params["developerInstructions"])
-            self.assertTrue(params["developerInstructions"].endswith("reference the artifact in your reply."))
+            instructions = params["developerInstructions"]
+            self.assertIn("Slack thread", instructions)
+            self.assertIn("block kit", instructions)
+            self.assertIn("use Slack MCP or any other available skill", instructions)
 
     async def test_slow_prompt_ack_does_not_block_approval_in_another_session(self):
         async with running_bridge() as slack:
