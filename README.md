@@ -35,7 +35,8 @@ stop the foreground process.
 
 Optional JSON fields:
 
-- `allowed_user_ids`: array of additional Slack user IDs.
+- `allowed_user_ids`: array of additional Slack user IDs allowed to interrupt
+  a turn with `!esc`. This does not restrict who can prompt.
 - `allowed_bot_ids`: array of Slack **bot** IDs, not app or bot-user IDs.
 - `codex_command`: executable followed by optional launcher arguments; defaults to
   `["codex"]`. Do not include `app-server` or its stdio flags; the bridge
@@ -54,11 +55,14 @@ rewriting the file. Use `--inbox-channel-id`, `--owner-user-id`,
 option with no IDs to clear it. Put `--codex-command` last because it takes
 the executable and all remaining arguments. Keep Slack tokens in the file.
 
-Post a new top-level message from an authorized sender. The bridge adds 👀
-when the Codex session opens and posts the first reply under that message.
-The Owner and any configured user or bot can reply in the thread to start
-a new turn or steer the current one. They can also use `!esc` to interrupt
-the current turn without a bridge reply.
+Any person who can post in the configured inbox can start a session with a
+top-level message and reply in an open session to start or steer a turn.
+The bridge adds 👀 when the Codex session opens and posts its replies in
+that thread. Bots must still be allowlisted. Only the Owner and allowlisted
+users or bots can interrupt a turn with `!esc`.
+
+Use a private inbox and give posting access only to people you trust to use
+Codex with the permissions and connected tools the bridge provides.
 
 Only the Owner can answer approval cards or close a session with `!done`
 or `!end`. Cards show up to three choices: **Approve once**, **Approve**
