@@ -348,8 +348,8 @@ def _session_instructions(event: SlackMessage, extra: str | None) -> str:
         "Ask follow-up questions in your normal Slack reply and wait for a reply if you need an answer. "
         "Do not use the structured question tool (request_user_input). "
         "Use the normal approval flow for tool actions and permission grants. "
-        "If the response calls for a Slack canvas, list, file, or other rich Slack artifact, "
-        "use Slack MCP and reference the artifact in your reply."
+        "If the response calls for a Slack canvas, list, file, block kit, or other rich Slack artifact, "
+        "use Slack MCP or any other available skill to do it."
     )
     return f"{instructions}\n\n{extra}" if extra is not None else instructions
 
