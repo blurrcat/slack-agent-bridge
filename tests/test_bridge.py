@@ -73,7 +73,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             replies = [_posted_text(value) for method, value in slack.observed if method == "chat_postMessage"]
             self.assertEqual(replies, ["codex-1: try again"])
 
-    async def test_allowed_users_and_bots_can_prompt_a_bot_started_session(self):
+    async def test_inbox_members_can_open_and_reply_without_being_allowlisted(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "member job", user="UMEMBER")
+            await slack.posted("1.000000", "codex-1: member job")
+            await slack.message("2.000000", "member follow-up", root="1.000000", user="UANOTHER")
+            await slack.posted("1.000000", "codex-1: member follow-up")
+
+    async def test_inbox_members_and_allowed_bots_can_prompt_a_bot_started_session(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "unknown bot", bot="BUNKNOWN")
             await slack.message("2.000000", "itself", bot="BSELF")
@@ -91,7 +98,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             eyes = [value["timestamp"] for name, value in slack.observed if name == "reactions_add"]
             self.assertEqual(eyes, ["3.000000"])
             replies = [_posted_text(value) for name, value in slack.observed if name == "chat_postMessage"]
-            self.assertEqual(replies, ["codex-1: authorized", "codex-1: guest follow-up",
+            self.assertEqual(replies, ["codex-1: authorized", "codex-1: unknown user follow-up", "codex-1: guest follow-up",
                                        "codex-1: bot follow-up", "codex-1: owner follow-up"])
 
     async def test_guest_steers_but_only_owner_closes(self):

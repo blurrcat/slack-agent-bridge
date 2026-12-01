@@ -35,7 +35,8 @@ stop the foreground process.
 
 Optional JSON fields:
 
-- `allowed_user_ids`: array of additional Slack user IDs.
+- `allowed_user_ids`: array of additional Slack user IDs allowed to interrupt
+  a turn with `!esc`. This does not restrict who can prompt.
 - `allowed_bot_ids`: array of Slack **bot** IDs, not app or bot-user IDs.
 - `codex_command`: executable followed by optional launcher arguments; defaults to
   `["codex"]`. Do not include `app-server` or its stdio flags; the bridge
@@ -54,11 +55,14 @@ rewriting the file. Use `--inbox-channel-id`, `--owner-user-id`,
 option with no IDs to clear it. Put `--codex-command` last because it takes
 the executable and all remaining arguments. Keep Slack tokens in the file.
 
-Post a new top-level message from an authorized sender. The bridge adds 👀
-when the Codex session opens and posts the first reply under that message.
-The Owner and any configured user or bot can reply in the thread to start
-a new turn or steer the current one. They can also use `!esc` to interrupt
-the current turn without a bridge reply.
+Any person who can post in the configured inbox can start a session with a
+top-level message and reply in an open session to start or steer a turn.
+The bridge adds 👀 when the Codex session opens and posts its replies in
+that thread. Bots must still be allowlisted. Only the Owner and allowlisted
+users or bots can interrupt a turn with `!esc`.
+
+Use a private inbox and give posting access only to people you trust to use
+Codex with the permissions and connected tools the bridge provides.
 
 Only the Owner can answer approval cards or close a session with `!done`
 or `!end`. Cards show up to three choices: **Approve once**, **Approve**
@@ -140,6 +144,66 @@ deployment checkout. Reinstall the unit to pick up any changes. The config
 and JSON snapshot stay in place. A subsequent authorized reply resumes a
 saved session when possible. Deployments upgrading from SQLite must export
 their session mappings and close markers to the JSON snapshot before startup.
+
+```sh
+systemctl --user stop slack-agent-bridge.service
+git -C ~/deployments/slack-agent-bridge/checkout pull --ff-only origin main
+uv --directory ~/deployments/slack-agent-bridge/checkout sync --locked --no-dev
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user start slack-agent-bridge.service
+```
+
+## Deploy separately from your dev checkout
+
+Keep the bridge code you run under `~/deployments/slack-agent-bridge` so
+changes in your development checkout don't affect the running bridge.
+Install from the GitHub `main` branch into a dedicated virtual environment:
+
+```sh
+mkdir -p -m 700 ~/deployments/slack-agent-bridge/work
+git clone --single-branch --branch main https://github.com/blurrcat/slack-agent-bridge.git \
+  ~/deployments/slack-agent-bridge/checkout
+uv --directory ~/deployments/slack-agent-bridge/checkout sync --locked --no-dev
+```
+
+If you haven't configured the bridge already, run the deployed CLI's
+`init` command once. The credentials stay in
+`~/.config/slack-agent-bridge/config.json`, outside both Git checkouts.
+
+```sh
+~/deployments/slack-agent-bridge/checkout/.venv/bin/slack-agent-bridge init
+```
+
+Run the deployed CLI as a systemd user service. Running from `work/` keeps
+Codex's default working directory separate from the deployed code. Set
+`codex_cwd` in the config to work in a specific project instead. The unit
+sets a basic `PATH` for common Codex CLI install locations; adjust it if your
+Codex executable lives elsewhere (or set an absolute executable in
+`codex_command`).
+
+If migrating from tmux, finish active Slack sessions and stop the old bridge
+before starting the service. Restarting does not resume existing sessions.
+
+```sh
+install -D -m 644 ~/deployments/slack-agent-bridge/checkout/deploy/systemd/slack-agent-bridge.service \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/slack-agent-bridge.service"
+systemctl --user daemon-reload
+systemctl --user enable --now slack-agent-bridge.service
+```
+
+Check the service with `systemctl --user status slack-agent-bridge.service`.
+Follow logs with `journalctl --user -u slack-agent-bridge.service -f` and
+look for `Listening in …`. Stop it with
+`systemctl --user stop slack-agent-bridge.service`; disable automatic starts
+with `systemctl --user disable slack-agent-bridge.service`. To have the user
+service start at boot even when you are not logged in, enable lingering with
+`loginctl enable-linger "$USER"`.
+
+To upgrade, **stop the running bridge first**, then pull and sync the
+deployment checkout. Reinstall the unit to pick up any changes. The config
+and SQLite state stay in place.
 
 ```sh
 systemctl --user stop slack-agent-bridge.service

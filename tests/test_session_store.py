@@ -26,9 +26,11 @@ class SessionStoreTests(unittest.TestCase):
         self.store = SessionStore(**self.routing)
         self.thread = SlackThread("CINBOX", "1.000000")
 
-    def test_origin_accepts_an_authorized_thread_once(self):
-        self.assertFalse(self.store.accept_origin(self.origin(user="UUNKNOWN")))
-        self.assertTrue(self.store.accept_origin(self.origin()))
+    def test_inbox_member_can_claim_an_origin_once_and_only_in_the_inbox(self):
+        origin = self.origin(user="UUNKNOWN")
+        self.assertFalse(self.store.accept_origin(replace(origin, thread=SlackThread("COTHER", "1.000000"))))
+        self.assertFalse(self.store.accept_origin(replace(origin, user_id=None)))
+        self.assertTrue(self.store.accept_origin(origin))
         self.assertFalse(self.store.accept_origin(self.origin(event_id="second-delivery")))
 
     def test_bridge_messages_are_ignored_even_if_allowlisted(self):
@@ -54,7 +56,7 @@ class SessionStoreTests(unittest.TestCase):
         self.assertIsNone(self.store.route_reply(reply))
         self.assertTrue(self.store.accept_origin(self.origin(ts="2.000000")))
         self.store.register_live(self.thread, "codex-1")
-        self.assertIsNone(self.store.route_reply(self.reply("4.000000", user="UUNKNOWN")))
+        self.assertEqual(self.store.route_reply(self.reply("4.000000", user="UUNKNOWN")), SendPrompt("codex-1"))
         self.assertEqual(self.store.route_reply(self.reply("4.100000", user="UOTHER")), SendPrompt("codex-1"))
         self.assertEqual(self.store.route_reply(reply), SendPrompt("codex-1"))
 
@@ -66,7 +68,7 @@ class SessionStoreTests(unittest.TestCase):
         self.store.finish_turn(HarnessTurnCompleted("codex-1", "turn-a", "completed"))
         self.assertIsNone(self.store.route_reply(self.reply("4.000000", "!esc")))
         interrupt = self.reply("5.000000", "!esc")
-        self.assertEqual(self.store.route_reply(interrupt), InterruptTurn("codex-1", "turn-b"))
+        self.assertIsNone(self.store.route_reply(replace(interrupt, user_id="UUNKNOWN")))
         self.assertEqual(self.store.route_reply(interrupt), InterruptTurn("codex-1", "turn-b"))
         self.store.record_turn_started(HarnessTurnStarted("codex-1", "turn-c", 6_000_000_000))
         self.assertIsNone(self.store.route_reply(interrupt))
@@ -105,11 +107,11 @@ class SessionStoreTests(unittest.TestCase):
         restored.register_live(self.thread, "codex-1")
         self.assertIsNone(restored.route_reply(self.reply("4.000000", "!esc")))
 
-    def test_deserialize_applies_current_routing_not_previous_permissions(self):
+    def test_members_can_resume_a_restored_thread_without_being_allowlisted(self):
         self.assertTrue(self.store.accept_origin(self.origin()))
         current_routing = {**self.routing, "allowed_user_ids": frozenset()}
         restored = SessionStore.deserialize(self.store.serialize(), **current_routing)
-        self.assertIsNone(restored.route_reply(self.reply("4.000000", user="UGUEST")))
+        self.assertIs(restored.route_reply(self.reply("4.000000", user="UGUEST")), ReplyAction.RECOVER)
         self.assertIs(restored.route_reply(self.reply("4.000000", user="UOWNER")), ReplyAction.RECOVER)
 
     def test_invalid_snapshots_are_rejected(self):

@@ -108,6 +108,8 @@ class SessionStore:
             return CloseSession(session_id, turn.turn_id if turn is not None else None)
 
         if command == "!esc":
+            if event.bot_id is None and event.user_id not in self._allowed_user_ids:
+                return None
             # A delayed !esc must not interrupt a newer turn.
             if session_id is not None and turn is not None and _ns(event.message_ts) >= turn.observed_at_ns:
                 return InterruptTurn(session_id, turn.turn_id)
@@ -162,11 +164,11 @@ class SessionStore:
         return next((session for session in self._threads.values() if session.attached and session.id == session_id), None)
 
     def _authorized_message(self, event: SlackMessage) -> bool:
-        """Authorize inbox messages without feeding the bridge bot's own posts back to Codex."""
+        """Accept human inbox messages and allowlisted bot messages, excluding the bridge itself."""
         if event.bot_id is not None:
             authorized = event.bot_id in self._allowed_bot_ids
         else:
-            authorized = event.user_id in self._allowed_user_ids
+            authorized = bool(event.user_id)
         return (
             authorized
             and event.thread.channel_id == self._inbox_channel_id
