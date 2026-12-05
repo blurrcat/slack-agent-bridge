@@ -13,6 +13,7 @@ from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from .events import ApprovalPreview, SlackApprovalCardPostFailed, SlackEvent, SlackThread
+from .slack_polling import MARKER, PollingError
 
 
 log = logging.getLogger(__name__)
@@ -22,8 +23,9 @@ _SLACK_CONTROL_TAG = re.compile(r"<[@!#]")
 
 class SlackOutbox:
     """Enqueue casts synchronously and run all Web API calls in one worker."""
-    def __init__(self, web: AsyncWebClient):
+    def __init__(self, web: AsyncWebClient, *, polling: bool = False):
         self._web = web
+        self._polling = polling
         self._queue: asyncio.Queue[_Write] = asyncio.Queue()
 
     def started(self, thread: SlackThread) -> None:
@@ -32,11 +34,13 @@ class SlackOutbox:
 
     def pin(self, thread: SlackThread) -> None:
         """Queue pinning the root of an active Session Thread."""
-        self._queue.put_nowait(_Pin(thread, pinned=True))
+        if not self._polling:
+            self._queue.put_nowait(_Pin(thread, pinned=True))
 
     def closed(self, thread: SlackThread) -> None:
         """Queue removal of the root pin and the close reaction."""
-        self._queue.put_nowait(_Pin(thread, pinned=False))
+        if not self._polling:
+            self._queue.put_nowait(_Pin(thread, pinned=False))
         self._queue.put_nowait(_Reaction(thread, "white_check_mark"))
 
     def reply(self, thread: SlackThread, text: str) -> None:
@@ -47,6 +51,9 @@ class SlackOutbox:
                   buttons: tuple[tuple[str, str, str], ...]) -> None:
         """Queue an approval card and report failure so Bridge can reject the request."""
         self._queue.put_nowait(_Card(thread, request_id, preview, buttons))
+
+    def post_approval_prompt(self, thread: SlackThread, request_id: int | str, text: str) -> None:
+        self._queue.put_nowait(_ApprovalPrompt(thread, request_id, text))
 
     def delete_card(self, channel_id: str, message_ts: str) -> None:
         """Queue removal of the approval card from the thread."""
@@ -59,9 +66,9 @@ class SlackOutbox:
             try:
                 async with asyncio.timeout(8):
                     await self._write(write)
-            except (SlackApiError, SlackRequestError, ClientError, OSError) as error:
+            except (SlackApiError, SlackRequestError, ClientError, OSError, PollingError, TimeoutError) as error:
                 log.warning("Slack %s failed (%s).", type(write).__name__, type(error).__name__)
-                if isinstance(write, _Card):
+                if isinstance(write, (_Card, _ApprovalPrompt)):
                     publish(SlackApprovalCardPostFailed(write.request_id))
 
     async def _write(self, write: _Write) -> None:
@@ -71,18 +78,20 @@ class SlackOutbox:
                 await self._web.reactions_add(channel=thread.channel_id, timestamp=thread.root_ts, name=emoji)
             case _Pin(thread, pinned):
                 await self._write_pin(thread, pinned)
-            case _Reply(thread, text):
+            case _Reply(thread, text) | _ApprovalPrompt(thread, _, text):
                 # Slack's Markdown renderer recognizes Slack control tags too.
                 # Use literal text for those replies so code keeps its original contents.
-                if len(text) > _MARKDOWN_TEXT_LIMIT or _SLACK_CONTROL_TAG.search(text):
+                if isinstance(write, _ApprovalPrompt) or len(text) > _MARKDOWN_TEXT_LIMIT or _SLACK_CONTROL_TAG.search(text):
                     await self._web.chat_postMessage(
                         channel=thread.channel_id, thread_ts=thread.root_ts,
+                        metadata=MARKER if self._polling else None,
                         text=_escape(text), mrkdwn=False, parse="none", link_names=False,
                         unfurl_links=False, unfurl_media=False,
                     )
                 else:
                     await self._web.chat_postMessage(
                         channel=thread.channel_id, thread_ts=thread.root_ts,
+                        metadata=MARKER if self._polling else None,
                         markdown_text=text, link_names=False,
                         unfurl_links=False, unfurl_media=False,
                     )
@@ -142,12 +151,19 @@ class _Card:
 
 
 @dataclass(frozen=True)
+class _ApprovalPrompt:
+    thread: SlackThread
+    request_id: int | str
+    text: str
+
+
+@dataclass(frozen=True)
 class _DeleteCard:
     channel_id: str
     message_ts: str
 
 
-_Write = _Pin | _Reaction | _Reply | _Card | _DeleteCard
+_Write = _Pin | _Reaction | _Reply | _Card | _ApprovalPrompt | _DeleteCard
 
 
 def _plain(text: str) -> dict[str, str]:

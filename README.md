@@ -221,3 +221,34 @@ systemctl --user start slack-agent-bridge.service
 ```sh
 uv run python -m unittest discover -s tests -v
 ```
+
+## Private Inbox polling prototype
+
+Set `"transport": "polling"` in a separate run configuration with an
+`inbox_channel_id`, `owner_user_id`, and an explicit `state_path` dedicated to
+that Inbox. Run it with `slack-agent-bridge run --config /path/to/polling.json`.
+The Owner must match the Slack user authenticated by Codex. The channel must
+be private and accessible to that user.
+
+The prototype uses the Slack MCP login in Codex's file OAuth cache
+(`$CODEX_HOME/.credentials.json`, or `~/.codex/.credentials.json`). It reads
+the access token from disk before Slack API calls and checks the identity
+when the token changes. Codex owns credential refresh. The bridge saves
+only workspace, channel and Owner IDs, session mappings, and message
+cursors. The file cache format is a Codex implementation detail, and
+keychain-only and connector-managed logins are unsupported.
+
+Post an ordinary message in the Inbox to start a session. Reply in its
+thread to continue it. For an approval, reply with the exact approval or
+rejection command shown in the thread. Only the authenticated Owner can
+answer, and each command is scoped to its pending request and thread.
+Pinning is disabled because the Slack MCP token lacks the pinning scope.
+
+As a prototype exception to [ADR-0004](docs/adr/0004-use-slack-threads-for-v1.md),
+polling accepts only Owner messages and catches up from its saved cursors.
+On first run, polling starts at the latest Inbox message. On subsequent
+runs it continues from the saved cursors. Cursors are saved before
+dispatch to prevent replay. A process failure between saving a cursor and
+sending the prompt can require the Owner to repost it. The prototype polls
+the Inbox and each open thread separately, so Slack's per-method rate
+limits can delay delivery as the number of open threads grows.
