@@ -161,9 +161,8 @@ def _approval_sections(preview: ApprovalPreview) -> list[dict[str, str | dict[st
     if preview.reason:
         sections.append({"type": "section", "text": _plain(_preview(preview.reason))})
     if preview.detail_rows:
-        rows = [f"- {label}: <{value}>" if label == "URL" else f"- {label}: {value}"
-                for label, value in preview.detail_rows]
-        sections.append({"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(rows)}})
+        rows = "\n".join(f"- {label}: {value}" for label, value in preview.detail_rows)
+        sections.append({"type": "section", "text": _plain(_preview(rows))})
     return sections
 
 

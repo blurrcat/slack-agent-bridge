@@ -6,11 +6,9 @@ import asyncio
 import itertools
 import json
 import logging
-import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from .events import (
     ApprovalDecision, ApprovalPreview, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
@@ -254,8 +252,6 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         return None
 
     reason = (as_string(params.get("reason")) or "").strip() or None
-    if reason:
-        reason = _CREDENTIAL_IN_REASON.sub("[redacted]", reason)
     raw_decisions = params.get("availableDecisions")
     decisions = tuple(value for value in raw_decisions if isinstance(value, str)) if isinstance(raw_decisions, list) else None
     permissions_json = json.dumps(as_object(params.get("permissions"))) if tool_name == "permissions" else None
@@ -265,35 +261,14 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         command_kind = as_string(params.get("kind"))
         if command_kind in ("writeStdin", "humanCommand"):
             tool_name = command_kind
-    details = _destination_details(as_object(params.get("networkApprovalContext")))
+    context = as_object(params.get("networkApprovalContext"))
+    details = tuple(
+        (label, value)
+        for key, label in (("host", "Host"), ("protocol", "Protocol"))
+        if (value := (as_string(context.get(key)) or "").strip())
+    )
     preview = ApprovalPreview(tool_name, reason, details)
     return HarnessApproval(preview, decisions, permissions_json)
-
-
-def _destination_details(context: Dynamic) -> tuple[tuple[str, str], ...]:
-    host = _destination_host(context.get("host"))
-    if not host:
-        return ()
-    protocol = context.get("protocol")
-    if protocol in ("http", "https"):
-        return (("URL", f"{protocol}://{host}"),)
-    return (("Destination", host),)
-
-
-def _destination_host(value: object) -> str | None:
-    """Accept only a host with an optional port as a displayable destination."""
-    host = as_string(value)
-    if not host or len(host) > 259:
-        return None
-    if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]{1,5})?", host):
-        return None
-    try:
-        parts = urlsplit(f"//{host}")
-        if parts.hostname and (parts.port is None or parts.port > 0):
-            return host
-    except ValueError:
-        pass
-    return None
 
 
 _APPROVALS = {
@@ -301,12 +276,3 @@ _APPROVALS = {
     "item/fileChange/requestApproval": "fileChange",
     "item/permissions/requestApproval": "permissions",
 }
-
-# Reasons are free text. Redact recognizable credentials before posting the preview.
-_CREDENTIAL_IN_REASON = re.compile(
-    r"\b(?:authorization|[\w-]*(?:token|password|secret|api[_-]?key))\s*[:=]\s*"
-    r"""(?:Bearer\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)"""
-    r"|\bBearer\s+\S+|https?://[^\s/]+@[^\s]+"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
-    re.IGNORECASE,
-)

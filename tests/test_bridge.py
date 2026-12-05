@@ -199,7 +199,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("3.000000", "!done", root="1.000000")
             await slack.closed("1.000000")
 
-    async def test_approval_card_shows_reason_and_clickable_url(self):
+    async def test_approval_card_shows_reason_and_supplied_details(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "approve-network")
             card = await slack.card("1.000000")
@@ -208,7 +208,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reason["text"], {
                 "type": "plain_text", "text": "Fetch the public docs. <@UOTHER>",
             })
-            self.assertEqual(details["text"]["text"], "- URL: <https://example.org>")
+            self.assertEqual(details["text"], {
+                "type": "plain_text", "text": "- Host: example.org\n- Protocol: https",
+            })
             self.assertEqual(actions["type"], "actions")
             self.assertNotIn("fixture-secret", str(card))
             self.assertNotIn("fixture-raw-output", str(card))
@@ -229,21 +231,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             card = await slack.card("1.000000")
             self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve writeStdin?*")
 
-    async def test_approval_card_omits_unsafe_network_destination(self):
-        async with running_bridge() as slack:
-            await slack.message("1.000000", "approve-unsafe-network")
-            card = await slack.card("1.000000")
-            self.assertEqual([block["type"] for block in card["blocks"]], ["section", "section", "actions"])
-            self.assertEqual(card["blocks"][1]["text"]["text"], "Use [redacted]")
-            self.assertNotIn("fixture-secret", str(card))
-            await slack.click(card, "Reject")
-            await slack.posted("1.000000", "decision: decline")
-
-    async def test_approval_card_shows_socks_destination_without_a_web_link(self):
+    async def test_approval_card_shows_socks_details_as_supplied(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "approve-socks")
             card = await slack.card("1.000000")
-            self.assertEqual(card["blocks"][1]["text"]["text"], "- Destination: example.org:1080")
+            self.assertEqual(card["blocks"][1]["text"]["text"], "- Host: example.org:1080\n- Protocol: socks5Tcp")
 
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:

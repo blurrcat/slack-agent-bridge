@@ -18,7 +18,7 @@ modes = {}
 held_ack = None
 initialized = False
 approval_prompts = {
-    "approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-socks", "approve-once-only", "approve-stdin",
+    "approve", "approve-long", "approve-network", "approve-socks", "approve-once-only", "approve-stdin",
     "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup",
 }
 requested_permissions = {"network": {"enabled": True}}
@@ -57,10 +57,6 @@ def approval(thread, turn, prompt):
                 },
                 "reason": "Fetch the public docs. <@UOTHER>",
             } if prompt == "approve-network" else {}),
-            **({
-                "networkApprovalContext": {"host": "example.org/path?token=fixture-secret", "protocol": "https"},
-                "reason": "Use token=fixture-secret",
-            } if prompt == "approve-unsafe-network" else {}),
             **({"networkApprovalContext": {"host": "example.org:1080", "protocol": "socks5Tcp"}}
                if prompt == "approve-socks" else {}),
             **({"kind": "writeStdin"} if prompt == "approve-stdin" else {}),
