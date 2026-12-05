@@ -72,10 +72,10 @@ a valid Owner click; Codex decides whether the request is still pending. Old
 cards may remain visible after expiry or restart. Bridge rejects requests
 that are too large to fit safely in a button.
 
-Closing requests an interrupt for the known active turn, adds ✅ to the
-initial request, and posts “Bye.” Codex asks follow-up questions as normal
-Slack replies, not modal forms. Slack is not used for secret inputs. Joined
-threads are not yet supported.
+Closing requests an interrupt for the known active turn, unpins the session
+thread, and adds ✅ to the initial request without posting a reply. Codex asks
+follow-up questions as normal Slack replies, not modal forms. Slack is not
+used for secret inputs. Joined threads are not yet supported.
 
 ### Restarting the bridge
 
