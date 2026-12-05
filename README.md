@@ -5,11 +5,11 @@ Run your locally configured Codex harness from a private Slack inbox.
 ## Set up Slack
 
 Create or reuse a Slack app. [slack-manifest.yaml](slack-manifest.yaml) shows
-the minimum bot scopes and event subscription for the inbox. If you reuse an
+the bot scopes and event subscriptions for inbox and joined threads. If you reuse an
 app, add these settings without removing your existing scopes. Install or
 reauthorize the app in your workspace, and **invite its bot to the private
 inbox channel**. Workspace installation alone does not grant access to a
-private channel. The bridge uses `pins:write` to pin the Session Thread root
+private channel. The bridge uses `pins:write` to pin the inbox Session Thread root
 when an Agent Session starts or resumes and unpin it when the Owner ends the session.
 
 Get a bot token (`xoxb-…`) from **OAuth & Permissions**. In **Basic
@@ -75,11 +75,26 @@ that are too large to fit safely in a button.
 Closing requests an interrupt for the known active turn, unpins the session
 thread, and adds ✅ to the initial request without posting a reply. Codex asks
 follow-up questions as normal Slack replies, not modal forms. Slack is not
-used for secret inputs. Joined threads are not yet supported.
+used for secret inputs.
+
+### Join an existing thread
+
+Post `!join <thread_link> [prompt]` as a top-level message in the Agent Inbox.
+The Owner and configured users or bots can join a local public or private
+channel thread after the bridge bot has been invited to its channel. Copy
+the Slack link to either the root message or a reply. A duplicate join
+returns the link to the active session.
+
+The new Codex session reads the target thread through its configured Slack
+MCP connection. If you include a prompt, Codex acts on it after reading. A
+join without a prompt waits for a mention. Thread participants can mention
+the bot to prompt it or use `!esc` to interrupt. The Owner handles approvals
+and can close the session. Look for 👀 and ✅ on the target thread root.
 
 ### Restarting the bridge
 
-Bridge saves changed thread mappings and close markers once a minute to
+Bridge saves joined-thread starts and closes as they happen and checks for
+other mapping changes once a minute. It writes them to
 the file set by `state_path`. If unset, it uses
 `$XDG_STATE_HOME/slack-agent-bridge/sessions.json` (default:
 `~/.local/state/slack-agent-bridge/sessions.json`). It loads the latest
@@ -88,8 +103,9 @@ empty. Changes made since the last successful save may be lost on restart.
 
 An authorized reply to a restored open thread first tries to resume its
 Codex session. If that fails, Bridge starts a replacement and asks Codex
-to recover context from the Slack thread. Closed or unknown threads remain
-ignored, and Bridge does not scan Slack history for missed work. Slack
+to recover context from the Slack thread. For joined threads, only a confirmed missing Codex session triggers a
+replacement. If the mapping is lost or the session is closed, use `!join`
+again. Closed or unknown inbox threads remain ignored, and Bridge does not scan Slack history for missed work. Slack
 redelivering a follow-up may cause it to run again.
 
 Run only one bridge per inbox and snapshot file.

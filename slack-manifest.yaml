@@ -7,13 +7,17 @@ oauth_config:
   scopes:
     bot:
       - chat:write
+      - channels:history
+      - channels:read
       - groups:history
+      - groups:read
       - pins:write
       - reactions:read
       - reactions:write
 settings:
   event_subscriptions:
     bot_events:
+      - message.channels
       - message.groups
       - reaction_added
       - reaction_removed

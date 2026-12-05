@@ -15,13 +15,19 @@ class InterruptCommand:
 
 @dataclass(frozen=True)
 class JoinCommand:
-    argument: str | None
+    thread_link: str
+    prompt: str | None
+
+
+@dataclass(frozen=True)
+class InvalidCommand:
+    message: str
 
 
 Command = CloseCommand | InterruptCommand | JoinCommand
 
 
-def parse_command(text: str) -> Command | None:
+def parse_command(text: str) -> Command | InvalidCommand | None:
     text = text.strip()
     if not text.startswith("!"):
         return None
@@ -35,5 +41,12 @@ def parse_command(text: str) -> Command | None:
             if not argument:
                 return InterruptCommand()
         case "!join":
-            return JoinCommand(argument.strip() or None)
+            parts = argument.split(maxsplit=1)
+            if parts:
+                link, *prompt = parts
+                if link.startswith("<") and link.endswith(">"):
+                    link = link[1:-1].partition("|")[0]
+                if link:
+                    return JoinCommand(link, prompt[0] if prompt else None)
+            return InvalidCommand("Usage: `!join <thread_link> [prompt]`")
     return None

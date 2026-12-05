@@ -145,6 +145,11 @@ for line in sys.stdin:
         if args:
             with Path(args[0]).open("a") as file:
                 file.write(f"resumed: {thread_id}\n")
+        if mode == "resume-missing":
+            send({"id": message["id"], "error": {
+                "code": -32600, "message": f"no rollout found for thread id {thread_id}",
+            }})
+            continue
         if mode == "resume-wrong-id":
             send({"id": message["id"], "error": {
                 "code": -32600, "message": "no rollout found for thread id other-thread",
@@ -154,6 +159,20 @@ for line in sys.stdin:
     elif method == "turn/start":
         thread = params["threadId"]
         prompt = params["input"][0]["text"]
+        if prompt.startswith("Read context for this joined Slack thread"):
+            if mode == "reject-first-prime" and thread == "codex-1":
+                send({"id": message["id"], "error": {"code": -32600, "message": "priming rejected"}})
+                continue
+            with Path(args[0]).with_suffix(".joins").open("a") as file:
+                file.write(json.dumps(prompt) + "\n")
+            turn = {"id": f"turn-{next(turns)}", "status": "inProgress"}
+            send({"method": "turn/started", "params": {"threadId": thread, "turn": turn}})
+            send({"id": message["id"], "result": {"turn": turn}})
+            if mode == "slow-prime":
+                wait_for_gate(".finish-prime")
+            text = "SLACK_THREAD_CONTEXT_UNAVAILABLE" if mode == "fail-prime" else "Unsolicited summary"
+            completed(thread, turn, text)
+            continue
         if prompt == "reject-prompt":
             send({"id": message["id"], "error": {"code": -32600, "message": "prompt rejected"}})
             continue

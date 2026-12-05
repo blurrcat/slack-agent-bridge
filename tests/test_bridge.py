@@ -17,6 +17,125 @@ from slack_agent_bridge.config import parse_config
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_join_reply_permalink_reuses_root_and_routes_only_mentions(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "!join <https://example.slack.com/archives/CTARGET/p9000000?thread_ts=8.000000&cid=CTARGET>", bot="BFLOW")
+            reply = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "1.000000")
+            self.assertIn("https://example.slack.com/archives/CTARGET/p8000000", _posted_text(reply))
+            eyes = await slack.find("reactions_add", lambda v: v["name"] == "eyes")
+            self.assertEqual((eyes["channel"], eyes["timestamp"]), ("CTARGET", "8.000000"))
+            await slack.message("2.000000", "!join https://example.slack.com/archives/CTARGET/p8000000", user="UGUEST")
+            duplicate = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "2.000000")
+            self.assertIn("already active", _posted_text(duplicate))
+
+            await slack.message("10.000000", "ordinary discussion", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            await slack.message("11.000000", "!done", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            await slack.message("12.000000", "<@UBRIDGE> first question", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            answer = await slack.posted("8.000000", "codex-1: first question")
+            self.assertEqual(answer["channel"], "CTARGET")
+            await slack.message("13.000000", "<@UBRIDGE> second question", root="8.000000", channel="CTARGET", user="UANOTHER")
+            await slack.posted("8.000000", "codex-1: second question")
+            await slack.message("14.000000", "!done", root="8.000000", channel="CTARGET")
+            await slack.closed("8.000000")
+            replies = [_posted_text(v) for method, v in slack.observed
+                       if method == "chat_postMessage" and v["channel"] == "CTARGET"]
+            self.assertEqual(replies, ["codex-1: first question", "codex-1: second question"])
+
+    async def test_join_optional_prompt_and_controls_run_in_target_thread(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "inbox context")
+            await slack.posted("1.000000", "codex-1: inbox context")
+            await slack.message("2.000000", "!join <https://example.slack.com/archives/CTARGET/p9000000|reply> approve")
+            card = await slack.card("8.000000")
+            self.assertEqual(card["channel"], "CTARGET")
+            (priming,) = slack.harness_trace.with_suffix(".joins").read_text().splitlines()
+            prompt = json.loads(priming)
+            for value in ("Slack MCP", "TWORKSPACE", "CTARGET", "8.000000"):
+                self.assertIn(value, prompt)
+            self.assertNotIn("inbox context", prompt)
+            self.assertNotIn("CINBOX", prompt)
+            self.assertNotIn("approve", prompt)
+            await slack.click(card, "Approve once", user="UTEAMMATE", channel="CTARGET")
+            await slack.click(card, "Reject", channel="CTARGET")
+            await slack.posted("8.000000", "decision: decline")
+            await slack.message("10.000000", "<@UBRIDGE> hold", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            await slack.card("8.000000", after=card["ts"])
+            await slack.message(f"{time.time() + 1:.6f}", "!esc", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            await slack.message("11.000000", "<@UBRIDGE> again", root="8.000000", channel="CTARGET", user="UTEAMMATE")
+            await slack.posted("8.000000", "codex-2: again")
+
+    async def test_joined_mapping_survives_restart_and_close_allows_fresh_join(self):
+        link = "https://example.slack.com/archives/CTARGET/p8000000"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.json"
+            async with running_bridge(state_path=path) as slack:
+                await slack.message("9.000000", "<@UBRIDGE> unmapped", root="8.000000", channel="CTARGET")
+                await slack.message("10.000000", f"!join {link} original")
+                await slack.posted("8.000000", "codex-1: original")
+                self.assertEqual(slack.harness_trace.read_text().splitlines(), ["started"])
+
+            async with running_bridge(state_path=path) as slack:
+                await slack.message("11.000000", "<@UBRIDGE> resumed", root="8.000000", channel="CTARGET")
+                await slack.posted("8.000000", "codex-1: resumed")
+                self.assertEqual(slack.harness_trace.read_text().splitlines(), ["resumed: codex-1"])
+                await slack.message("12.000000", "!end", root="8.000000", channel="CTARGET")
+                await slack.closed("8.000000")
+
+            async with running_bridge(state_path=path) as slack:
+                await slack.message("13.000000", "<@UBRIDGE> closed", root="8.000000", channel="CTARGET")
+                await slack.message("10.000000", f"!join {link} original")
+                await slack.message("14.000000", f"!join {link} fresh", user="UGUEST")
+                await slack.posted("8.000000", "codex-1: fresh")
+                slack.web.reactions_remove.assert_awaited_once_with(
+                    channel="CTARGET", timestamp="8.000000", name="white_check_mark",
+                )
+                self.assertEqual(slack.harness_trace.read_text().splitlines(), ["started"])
+
+    async def test_joined_recovery_requires_confirmed_missing_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sessions.json"
+            path.write_text(json.dumps([{
+                "channel_id": "CTARGET", "root_ts": "8.000000", "session_id": "previous-session",
+                "joined": True, "closed": False,
+            }]))
+            for mode in ("resume-wrong-id", "resume-missing"):
+                async with running_bridge(state_path=path, mode=mode) as slack:
+                    await slack.message("10.000000", "<@UBRIDGE> new prompt", root="8.000000", channel="CTARGET")
+                    if mode == "resume-wrong-id":
+                        await slack.posted("8.000000", "Codex could not confirm the session resumed. Try your mention again.")
+                        self.assertEqual(slack.harness_trace.read_text().splitlines(), ["resumed: previous-session"])
+                    else:
+                        await slack.posted("8.000000", "codex-1: new prompt")
+                        self.assertEqual(slack.harness_trace.read_text().splitlines(), ["resumed: previous-session", "started"])
+                        prompt = json.loads(slack.harness_trace.with_suffix(".joins").read_text())
+                        self.assertIn("strictly before 10.000000", prompt)
+                        self.assertNotIn("new prompt", prompt)
+
+    async def test_join_can_retry_after_codex_rejects_the_context_turn(self):
+        link = "https://example.slack.com/archives/CTARGET/p8000000"
+        async with running_bridge(mode="reject-first-prime") as slack:
+            await slack.message("9.000000", f"!join {link} rejected prompt")
+            await slack.posted("9.000000", "Codex could not start reading the joined thread. Try !join again.")
+            self.assertFalse(any(method == "reactions_add" for method, _ in slack.observed))
+            await slack.message("10.000000", f"!join {link} retry")
+            await slack.posted("8.000000", "codex-2: retry")
+
+    async def test_a_mention_during_priming_cannot_expose_the_recap(self):
+        async with running_bridge(mode="slow-prime") as slack:
+            await slack.message("9.000000", "!join https://example.slack.com/archives/CTARGET/p8000000")
+            await slack.find("reactions_add", lambda v: v["name"] == "eyes")
+            await slack.message("10.000000", "<@UBRIDGE> after context", root="8.000000", channel="CTARGET")
+            # Process a later Slack event before allowing Codex to finish priming.
+            await slack.message("11.000000", "!join")
+            await slack.posted("11.000000", "Usage: `!join <thread_link> [prompt]`")
+            slack.harness_trace.with_suffix(".finish-prime").touch()
+            await slack.posted("8.000000", "codex-1: after context")
+            self.assertEqual(
+                [_posted_text(v) for method, v in slack.observed
+                 if method == "chat_postMessage" and v["channel"] == "CTARGET"],
+                ["codex-1: after context"],
+            )
+
     async def test_slack_sessions_get_thread_context_in_developer_instructions(self):
         extra = "Prefer concise replies.\nInclude test results."
         async with running_bridge(mode="reject-second-start", codex_developer_instructions=extra) as slack:
@@ -108,7 +227,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "unknown bot", bot="BUNKNOWN")
             await slack.message("2.000000", "itself", bot="BSELF")
-            await slack.message("2.100000", "!join https://example.test/archives/thread")
+            await slack.message("2.100000", "!join https://example.test/archives/thread", user="UUNKNOWN")
             await slack.message("2.200000", "!done *Sent using* <@UCONNECTOR>")
             await slack.message("3.000000", "authorized", bot="BFLOW")
             await slack.message("3.000000", "duplicate", bot="BFLOW")
@@ -546,7 +665,14 @@ class SlackHarness:
         self.socket.message_processor = None
         self.socket.connect.side_effect = self.connected.set
         self.web = AsyncMock()
-        self.web.auth_test.return_value = {"user_id": "UBRIDGE", "bot_id": "BSELF"}
+        self.web.auth_test.return_value = {
+            "user_id": "UBRIDGE", "bot_id": "BSELF", "team_id": "TWORKSPACE",
+            "url": "https://example.slack.com/",
+        }
+        self.web.conversations_info.return_value = {"channel": {"is_member": True}}
+        self.web.conversations_replies.side_effect = lambda *, channel, ts, limit: {
+            "messages": [{"ts": ts, "thread_ts": "8.000000"}] if channel == "CTARGET" else [],
+        }
         self.writes = asyncio.Queue()
         self.observed = []
         self.before_write = before_write
@@ -565,8 +691,8 @@ class SlackHarness:
 
         return record
 
-    async def message(self, ts, text, *, root=None, user="UOWNER", bot=None):
-        event = {"type": "message", "channel": "CINBOX", "ts": ts, "text": text, "user": user}
+    async def message(self, ts, text, *, root=None, user="UOWNER", bot=None, channel="CINBOX"):
+        event = {"type": "message", "channel": channel, "ts": ts, "text": text, "user": user}
         if root is not None:
             event["thread_ts"] = root
         if bot is not None:

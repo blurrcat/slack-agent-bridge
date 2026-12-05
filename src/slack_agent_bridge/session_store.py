@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, auto
 from typing import Self
 
-from .commands import CloseCommand, Command, InterruptCommand, JoinCommand, parse_command
+from .commands import CloseCommand, Command, InterruptCommand, InvalidCommand, JoinCommand, parse_command
 from .events import (
     HarnessAgentMessageCompleted, HarnessTurnCompleted, HarnessTurnStarted,
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
@@ -40,6 +41,7 @@ class SessionStore:
                 "root_ts": thread.root_ts,
                 "session_id": session.id,
                 "closed": session.closed,
+                **({"joined": True, "join_ts": session.join_ts} if session.joined else {}),
             }
             for thread, session in self._threads.items()
         ])
@@ -62,17 +64,22 @@ class SessionStore:
             root = as_string(row.get("root_ts"))
             session_id = as_string(row.get("session_id"))
             closed = as_bool(row.get("closed"))
+            joined = as_bool(row.get("joined", False))
+            join_ts = as_string(row.get("join_ts"))
             if (
                 not channel or not root
                 or "session_id" not in row
                 or (row["session_id"] is not None and not session_id)
-                or closed is None
+                or closed is None or joined is None
+                or (row.get("join_ts") is not None and (
+                    join_ts is None or not re.fullmatch(r"[0-9]+\.[0-9]+", join_ts)
+                ))
             ):
                 raise ValueError("Invalid thread in SessionStore snapshot.")
             thread = SlackThread(channel, root)
             if thread in threads:
                 raise ValueError("Duplicate thread in SessionStore snapshot.")
-            threads[thread] = _Session(thread, id=session_id, closed=closed)
+            threads[thread] = _Session(thread, id=session_id, closed=closed, joined=joined, join_ts=join_ts)
         return cls(
             threads, inbox_channel_id=inbox_channel_id, owner_user_id=owner_user_id,
             bot_user_id=bot_user_id, bot_id=bot_id, allowed_user_ids=allowed_user_ids, allowed_bot_ids=allowed_bot_ids,
@@ -89,17 +96,51 @@ class SessionStore:
         self._threads[event.thread] = _Session(event.thread)
         return True
 
+    def authorized_join(self, event: SlackMessagePosted) -> bool:
+        return self._authorized_message(event) and (
+            event.bot_id is not None or event.user_id in self._allowed_user_ids
+        )
+
+    def has_active_session(self, thread: SlackThread) -> bool:
+        session = self._threads.get(thread)
+        return session is not None and not session.closed
+
+    def is_previous_join(self, thread: SlackThread, origin_ts: str) -> bool:
+        session = self._threads.get(thread)
+        return session is not None and session.join_ts is not None and _ns(origin_ts) <= _ns(session.join_ts)
+
+    def register_join(self, thread: SlackThread, session_id: str, origin_ts: str) -> None:
+        self._threads[thread] = _Session(thread, id=session_id, attached=True, joined=True, join_ts=origin_ts)
+
+    def is_joined(self, thread: SlackThread) -> bool:
+        session = self._threads.get(thread)
+        return session is not None and session.joined
+
+    def joined_prompt(self, text: str) -> str | None:
+        mention = f"<@{self._bot_user_id}>"
+        if mention not in text:
+            return None
+        return text.replace(mention, "").strip() or None
+
     def route_reply(self, event: SlackReplyPosted) -> ReplyRoute:
         """Update routing state and return the next action, if any."""
-        if not self._authorized_message(event):
-            return None
         session = self._threads.get(event.thread)
         if session is None or session.closed:
             return None
 
+        if session.joined:
+            if not event.user_id or event.bot_id is not None or not self._is_message(event):
+                return None
+        elif not self._authorized_message(event):
+            return None
+
         command = parse_command(event.text)
+        if isinstance(command, InvalidCommand) or (session.joined and isinstance(command, JoinCommand)):
+            return None
         if command is not None:
             return self.handle_command(command, event, session)
+        if session.joined and self.joined_prompt(event.text) is None:
+            return None
         return self._route_prompt(session)
 
     def handle_command(self, command: Command, event: SlackReplyPosted, session: _Session) -> ReplyRoute:
@@ -115,7 +156,7 @@ class SessionStore:
                     return ReplyAction.CLOSE_INACTIVE
                 return CloseSession(session_id, turn.turn_id if turn is not None else None)
             case InterruptCommand():
-                if event.bot_id is None and event.user_id not in self._allowed_user_ids:
+                if not session.joined and event.bot_id is None and event.user_id not in self._allowed_user_ids:
                     return None
                 # A delayed !esc must not interrupt a newer turn.
                 if session_id is not None and turn is not None and _ns(event.message_ts) >= turn.observed_at_ns:
@@ -181,7 +222,12 @@ class SessionStore:
         return (
             authorized
             and event.thread.channel_id == self._inbox_channel_id
-            and event.user_id != self._bot_user_id
+            and self._is_message(event)
+        )
+
+    def _is_message(self, event: SlackMessage) -> bool:
+        return (
+            event.user_id != self._bot_user_id
             and (event.bot_id is None or event.bot_id != self._bot_id)
             and (event.subtype is None or (event.subtype == "bot_message" and event.bot_id is not None))
             and bool(event.text.strip())
@@ -226,6 +272,8 @@ class _Session:
     current_turn: HarnessTurnStarted | None = None
     closed: bool = False
     attached: bool = False
+    joined: bool = False
+    join_ts: str | None = None
 
 
 def _ns(timestamp: str) -> Decimal:
