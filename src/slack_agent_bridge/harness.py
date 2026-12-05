@@ -25,6 +25,10 @@ class HarnessError(RuntimeError):
     """A fatal Codex startup or transport error."""
 
 
+class _MissingSession(Exception):
+    pass
+
+
 class Harness:
     """A single app-server connection with one reader for all sessions."""
 
@@ -63,12 +67,29 @@ class Harness:
         reply = await self._call("thread/resume", {"threadId": session_id, "excludeTurns": True}, timeout=5)
         return reply is not None
 
+    async def resume_joined_session(self, session_id: str) -> bool | None:
+        """Distinguish a confirmed missing session from an unconfirmed resume."""
+        try:
+            result = await self._call(
+                "thread/resume", {"threadId": session_id, "excludeTurns": True},
+                timeout=5, missing_session_id=session_id,
+            )
+        except _MissingSession:
+            return False
+        if as_object(as_object(result).get("thread")).get("id") == session_id:
+            return True
+        return None
+
+    async def start_priming(self, session_id: str, text: str) -> bool:
+        """Confirm a joined thread's initial context turn before acknowledging it."""
+        reply = await self._call("turn/start", _turn_input(session_id, text), timeout=5)
+        return bool(as_string(as_object(as_object(reply).get("turn")).get("id")))
+
     async def send_message(self, session_id: str, text: str) -> None:
         """Cast a prompt: wait for the write, not the reply."""
-        await self._cast({"id": next(self._ids), "method": "turn/start", "params": {
-            "threadId": session_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
-        }})
+        await self._cast({
+            "id": next(self._ids), "method": "turn/start", "params": _turn_input(session_id, text),
+        })
 
     async def stop_session(self, session_id: str) -> None:
         """Cast an unsubscribe without waiting for confirmation."""
@@ -168,7 +189,9 @@ class Harness:
                               wire_id, code if isinstance(code, int) else "unknown", detail)
         raise HarnessError("Codex app-server disconnected.")
 
-    async def _call(self, method: str, params: Dynamic, *, timeout: float = 30) -> object | None:
+    async def _call(
+        self, method: str, params: Dynamic, *, timeout: float = 30, missing_session_id: str | None = None,
+    ) -> object | None:
         """Return Codex's result, or None for a logged error."""
         request_id = next(self._ids)
         future: asyncio.Future[Dynamic] = asyncio.get_running_loop().create_future()
@@ -184,7 +207,13 @@ class Harness:
             self._pending.pop(request_id, None)
 
         if "error" in reply:
-            code = as_object(reply["error"]).get("code")
+            error = as_object(reply["error"])
+            code = error.get("code")
+            if (
+                missing_session_id is not None and code == -32600
+                and error.get("message") == f"no rollout found for thread id {missing_session_id}"
+            ):
+                raise _MissingSession
             log.error("Codex rejected %s (code %s).", method, code if isinstance(code, int) else "unknown")
             return None
         result = reply.get("result")
@@ -206,6 +235,10 @@ class Harness:
         while chunk := await stderr.read(65536):
             if message := chunk.decode(errors="replace").rstrip():
                 log.error("Codex stderr: %s", message)
+
+
+def _turn_input(session_id: str, text: str) -> Dynamic:
+    return {"threadId": session_id, "input": [{"type": "text", "text": text, "text_elements": []}]}
 
 
 def _parse_response(method: str, params: Dynamic) -> HarnessEvent | None:

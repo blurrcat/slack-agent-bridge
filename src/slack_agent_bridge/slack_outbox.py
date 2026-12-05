@@ -26,17 +26,20 @@ class SlackOutbox:
         self._web = web
         self._queue: asyncio.Queue[_Write] = asyncio.Queue()
 
-    def started(self, thread: SlackThread) -> None:
+    def started(self, thread: SlackThread, *, reopening: bool = False) -> None:
         """Queue the acceptance reaction after the Agent Session opens."""
+        if reopening:
+            self._queue.put_nowait(_Reaction(thread, "white_check_mark", remove=True))
         self._queue.put_nowait(_Reaction(thread, "eyes"))
 
     def pin(self, thread: SlackThread) -> None:
         """Queue pinning the root of an active Session Thread."""
         self._queue.put_nowait(_Pin(thread, pinned=True))
 
-    def closed(self, thread: SlackThread) -> None:
+    def closed(self, thread: SlackThread, *, unpin: bool = True) -> None:
         """Queue removal of the root pin and the close reaction."""
-        self._queue.put_nowait(_Pin(thread, pinned=False))
+        if unpin:
+            self._queue.put_nowait(_Pin(thread, pinned=False))
         self._queue.put_nowait(_Reaction(thread, "white_check_mark"))
 
     def reply(self, thread: SlackThread, text: str) -> None:
@@ -67,8 +70,13 @@ class SlackOutbox:
     async def _write(self, write: _Write) -> None:
         """Translate one queued command into Slack SDK calls."""
         match write:
-            case _Reaction(thread, emoji):
-                await self._web.reactions_add(channel=thread.channel_id, timestamp=thread.root_ts, name=emoji)
+            case _Reaction(thread, emoji, remove):
+                operation = self._web.reactions_remove if remove else self._web.reactions_add
+                try:
+                    await operation(channel=thread.channel_id, timestamp=thread.root_ts, name=emoji)
+                except SlackApiError as error:
+                    if error.response.get("error") != ("no_reaction" if remove else "already_reacted"):
+                        raise
             case _Pin(thread, pinned):
                 await self._write_pin(thread, pinned)
             case _Reply(thread, text):
@@ -125,6 +133,7 @@ class _Pin:
 class _Reaction:
     thread: SlackThread
     emoji: str
+    remove: bool = False
 
 
 @dataclass(frozen=True)
