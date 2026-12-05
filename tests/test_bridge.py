@@ -76,6 +76,19 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 [card],
             )
 
+    async def test_owner_close_prefixes_close_silently(self):
+        for command in ("!done *Sent using* <@UCONNECTOR>", "!end now", "!done123"):
+            with self.subTest(command=command):
+                async with running_bridge() as slack:
+                    await slack.message("1.000000", "no-prompt-receipt")
+                    card = await slack.card("1.000000")
+                    await slack.message("2.000000", command, root="1.000000")
+                    async with asyncio.timeout(1):
+                        await slack.closed("1.000000")
+                    slack.web.pins_remove.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
+                    self.assertEqual([value for method, value in slack.observed if method == "chat_postMessage"],
+                                     [card])
+
     async def test_prompt_cast_rejection_does_not_block_the_next_prompt(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "reject-prompt")
@@ -96,27 +109,41 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "unknown bot", bot="BUNKNOWN")
             await slack.message("2.000000", "itself", bot="BSELF")
             await slack.message("2.100000", "!join https://example.test/archives/thread")
+            await slack.message("2.200000", "!done *Sent using* <@UCONNECTOR>")
             await slack.message("3.000000", "authorized", bot="BFLOW")
             await slack.message("3.000000", "duplicate", bot="BFLOW")
             await slack.posted("3.000000", "codex-1: authorized")
             await slack.message("4.000000", "unknown bot follow-up", root="3.000000", bot="BUNKNOWN")
             await slack.message("4.100000", "unknown user follow-up", root="3.000000", user="UUNKNOWN")
             await slack.message("4.200000", "!done", root="3.000000", bot="BFLOW")
+            await slack.message("4.250000", "!done123", root="3.000000", bot="BFLOW")
             await slack.message("4.300000", "guest follow-up", root="3.000000", user="UGUEST")
             await slack.message("4.400000", "bot follow-up", root="3.000000", bot="BFLOW")
-            await slack.message("5.000000", "owner follow-up", root="3.000000")
-            await slack.posted("3.000000", "codex-1: owner follow-up")
+            await slack.message("5.000000", "done", root="3.000000")
+            await slack.posted("3.000000", "codex-1: done")
+            await slack.message("6.000000", "end", root="3.000000")
+            await slack.posted("3.000000", "codex-1: end")
             eyes = [value["timestamp"] for name, value in slack.observed if name == "reactions_add"]
             self.assertEqual(eyes, ["3.000000"])
             replies = [_posted_text(value) for name, value in slack.observed if name == "chat_postMessage"]
             self.assertEqual(replies, ["codex-1: authorized", "codex-1: unknown user follow-up", "codex-1: guest follow-up",
-                                       "codex-1: bot follow-up", "codex-1: owner follow-up"])
+                                       "codex-1: bot follow-up", "codex-1: done", "codex-1: end"])
+
+    async def test_join_reply_is_forwarded_as_a_prompt(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "new job")
+            await slack.posted("1.000000", "codex-1: new job")
+
+            text = "!join https://example.test/archives/thread"
+            await slack.message("2.000000", text, root="1.000000", user="UGUEST")
+            await slack.posted("1.000000", f"codex-1: {text}")
 
     async def test_guest_steers_but_only_owner_closes(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "hold", user="UGUEST")
             await slack.card("1.000000")
             await slack.message("2.000000", "!done", root="1.000000", user="UGUEST")
+            await slack.message("2.500000", "!end now", root="1.000000", user="UGUEST")
             await slack.message("3.000000", "change course", root="1.000000", user="UGUEST")
             await slack.posted("1.000000", "steered: change course")
             first_card = await slack.card("1.000000")
