@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypedDict
 
 from aiohttp import ClientError
 from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from .events import SlackApprovalCardPostFailed, SlackEvent, SlackThread
-from .slack_markdown import Element, markdown_blocks
 
 
 log = logging.getLogger(__name__)
+_MARKDOWN_TEXT_LIMIT = 12_000
+_SLACK_CONTROL_TAG = re.compile(r"<[@!#]")
 
 
 class SlackOutbox:
@@ -71,16 +72,20 @@ class SlackOutbox:
             case _Pin(thread, pinned):
                 await self._write_pin(thread, pinned)
             case _Reply(thread, text):
-                formatting: _ReplyFormatting = {}
-                if blocks := markdown_blocks(text):
-                    formatting["blocks"] = blocks
-                await self._web.chat_postMessage(
-                    channel=thread.channel_id, thread_ts=thread.root_ts,
-                    text=_escape(text),
-                    mrkdwn=False, parse="none", link_names=False,
-                    unfurl_links=False, unfurl_media=False,
-                    **formatting,
-                )
+                # Slack's Markdown renderer recognizes Slack control tags too.
+                # Use literal text for those replies so code keeps its original contents.
+                if len(text) > _MARKDOWN_TEXT_LIMIT or _SLACK_CONTROL_TAG.search(text):
+                    await self._web.chat_postMessage(
+                        channel=thread.channel_id, thread_ts=thread.root_ts,
+                        text=_escape(text), mrkdwn=False, parse="none", link_names=False,
+                        unfurl_links=False, unfurl_media=False,
+                    )
+                else:
+                    await self._web.chat_postMessage(
+                        channel=thread.channel_id, thread_ts=thread.root_ts,
+                        markdown_text=text, link_names=False,
+                        unfurl_links=False, unfurl_media=False,
+                    )
             case _Card(thread, _, text, buttons):
                 await self._web.chat_postMessage(
                     channel=thread.channel_id, thread_ts=thread.root_ts,
@@ -119,10 +124,6 @@ class _Pin:
 class _Reaction:
     thread: SlackThread
     emoji: str
-
-
-class _ReplyFormatting(TypedDict, total=False):
-    blocks: list[Element]
 
 
 @dataclass(frozen=True)
