@@ -62,8 +62,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "no-prompt-receipt")
             await slack.card("1.000000")
+            slack.web.pins_add.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
             await slack.message("2.000000", "!done", root="1.000000")
             await slack.posted("1.000000", "Bye.")
+            slack.web.pins_remove.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
             self.assertEqual(slack.harness_trace.read_text().splitlines(),
                              ["started", "interrupt", "unsubscribe"])
 
@@ -321,6 +323,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 await slack.message("4.000000", "closed prompt", root="2.000000")
                 await slack.message("5.000000", "follow-up", root="1.000000")
                 await slack.posted("1.000000", "codex-1: follow-up")
+                slack.web.pins_add.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
                 self.assertEqual(slack.harness_trace.read_text().splitlines(), ["resumed: codex-1"])
                 self.assertEqual([_posted_text(v) for name, v in slack.observed if name == "chat_postMessage"],
                                  ["codex-1: follow-up"])
@@ -334,6 +337,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             async with running_bridge(state_path=path, mode="resume-wrong-id") as slack:
                 await slack.message("2.000000", "new prompt", root="1.000000")
                 await slack.posted("1.000000", "codex-1: new prompt")
+                slack.web.pins_add.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
                 self.assertEqual(slack.harness_trace.read_text().splitlines(),
                                  ["resumed: previous-session", "started", "recovering", "prompt received"])
 

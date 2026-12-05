@@ -8,6 +8,7 @@ oauth_config:
     bot:
       - chat:write
       - groups:history
+      - pins:write
       - reactions:read
       - reactions:write
 settings:
