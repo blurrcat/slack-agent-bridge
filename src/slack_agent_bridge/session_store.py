@@ -3,21 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, auto
 from typing import Self
 
+from .commands import CloseCommand, InterruptCommand, parse_command
 from .events import (
     HarnessAgentMessageCompleted, HarnessTurnCompleted, HarnessTurnStarted,
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
 )
 from .json_decode import as_bool, as_object, as_string
-
-
-# Slack adds this attribution to commands posted through the connector as a user.
-_CLOSE_COMMAND = re.compile(r"!(?:done|end)(?: \*Sent using\* <@U[A-Z0-9]+>)?")
 
 
 class SessionStore:
@@ -86,8 +82,7 @@ class SessionStore:
         """Claim an authorized Origin Message once."""
         if not self._authorized_message(event):
             return False
-        command = event.text.strip()
-        if _CLOSE_COMMAND.fullmatch(command) or command in {"!esc", "!join"} or command.startswith("!join "):
+        if parse_command(event.text) is not None:
             return False
         if event.thread in self._threads:
             return False
@@ -98,21 +93,21 @@ class SessionStore:
         """Update routing state and return the next action, if any."""
         if not self._authorized_message(event):
             return None
-        command = event.text.strip()
+        command = parse_command(event.text)
         session = self._threads.get(event.thread)
         if session is None or session.closed:
             return None
         session_id = session.id if session.attached else None
         turn = session.current_turn
 
-        if _CLOSE_COMMAND.fullmatch(command):
+        if isinstance(command, CloseCommand):
             if event.bot_id is not None or event.user_id != self._owner_user_id:
                 return None
             if session_id is None:
                 return ReplyAction.CLOSE_INACTIVE
             return CloseSession(session_id, turn.turn_id if turn is not None else None)
 
-        if command == "!esc":
+        if isinstance(command, InterruptCommand):
             if event.bot_id is None and event.user_id not in self._allowed_user_ids:
                 return None
             # A delayed !esc must not interrupt a newer turn.

@@ -119,13 +119,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("4.250000", "!done *Sent using* <@UCONNECTOR>", root="3.000000", bot="BFLOW")
             await slack.message("4.300000", "guest follow-up", root="3.000000", user="UGUEST")
             await slack.message("4.400000", "bot follow-up", root="3.000000", bot="BFLOW")
-            await slack.message("5.000000", "owner follow-up", root="3.000000")
-            await slack.posted("3.000000", "codex-1: owner follow-up")
+            await slack.message("5.000000", "done", root="3.000000")
+            await slack.posted("3.000000", "codex-1: done")
+            await slack.message("6.000000", "end", root="3.000000")
+            await slack.posted("3.000000", "codex-1: end")
             eyes = [value["timestamp"] for name, value in slack.observed if name == "reactions_add"]
             self.assertEqual(eyes, ["3.000000"])
             replies = [_posted_text(value) for name, value in slack.observed if name == "chat_postMessage"]
             self.assertEqual(replies, ["codex-1: authorized", "codex-1: unknown user follow-up", "codex-1: guest follow-up",
-                                       "codex-1: bot follow-up", "codex-1: owner follow-up"])
+                                       "codex-1: bot follow-up", "codex-1: done", "codex-1: end"])
 
     async def test_guest_steers_but_only_owner_closes(self):
         async with running_bridge() as slack:
