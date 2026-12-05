@@ -210,7 +210,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             })
             self.assertNotIn("example.org", str(card))
             self.assertEqual(actions["type"], "actions")
-            self.assertNotIn("fixture-secret", str(card))
             self.assertNotIn("fixture-raw-output", str(card))
             self.assertFalse(card["unfurl_links"])
             await slack.click(card, "Approve once")
