@@ -224,7 +224,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "progress-with-tools")
             try:
-                await slack.posted("1.000000", "Checking the results.")
+                progress = await slack.posted("1.000000", "Checking **the results**.")
+                self.assertEqual(progress["markdown_text"], "Checking **the results**.")
             finally:
                 slack.harness_trace.with_suffix(".complete-turn").touch()
 
@@ -232,7 +233,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("2.000000", "follow-up", root="1.000000")
             await slack.posted("1.000000", "codex-1: follow-up")
             replies = [_posted_text(v) for name, v in slack.observed if name == "chat_postMessage"]
-            self.assertEqual(replies, ["Checking the results.", "Done.", "codex-1: follow-up"])
+            self.assertEqual(replies, ["Checking **the results**.", "Done.", "codex-1: follow-up"])
 
     async def test_posts_each_answer_before_the_turn_completes(self):
         async with running_bridge() as slack:
@@ -360,12 +361,18 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(slack.harness_trace.read_text().splitlines(), ["started", "recovering", "prompt received"])
 
     async def test_agent_reply_uses_standard_markdown(self):
-        answer = "**bold** and [a link](https://example.test)\n\n> quoted text"
+        answer = (
+            "Summary\n\n## Results\n\n**bold** and *italic*\n\n"
+            "- [a link](https://example.test)\n- `a_b`\n\n"
+            "```python\n  print('<&>')\n\n  # keep spacing\n```"
+        )
         async with running_bridge() as slack:
             await slack.message("1.000000", answer)
             posted = await slack.posted("1.000000", f"codex-1: {answer}")
             self.assertEqual(posted["markdown_text"], f"codex-1: {answer}")
             self.assertIsNone(posted.get("text"))
+            self.assertFalse(posted["unfurl_links"])
+            self.assertFalse(posted["unfurl_media"])
 
     async def test_oversized_markdown_reply_falls_back_to_text(self):
         answer = "x" * 12_001
@@ -377,9 +384,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_agent_text_cannot_trigger_slack_mentions(self):
         async with running_bridge() as slack:
-            await slack.message("1.000000", "say <@UOTHER> and <!channel>")
-            posted = await slack.posted("1.000000", "codex-1: say &lt;@UOTHER&gt; and &lt;!channel&gt;")
-            self.assertNotIn("<@UOTHER>", posted["markdown_text"])
+            await slack.message("1.000000", "say <@UOTHER> and <!channel>\n\n`<!here>`")
+            posted = await slack.posted(
+                "1.000000", "codex-1: say &lt;@UOTHER&gt; and &lt;!channel&gt;\n\n`&lt;!here&gt;`",
+            )
+            self.assertIsNone(posted.get("markdown_text"))
+            self.assertFalse(posted["mrkdwn"])
+            self.assertFalse(posted["link_names"])
 
     async def test_only_supported_offered_decisions_are_shown(self):
         async with running_bridge() as slack:

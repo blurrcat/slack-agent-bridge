@@ -173,13 +173,13 @@ for line in sys.stdin:
             send({"method": "item/completed", "params": {
                 **event, "item": {"type": "reasoning", "id": "reasoning", "summary": ["internal reasoning"]},
             }})
-            for delta in ("Checking ", "the results."):
+            for delta in ("Checking ", "**the results**."):
                 send({"method": "item/agentMessage/delta", "params": {
                     **event, "itemId": "progress", "delta": delta,
                 }})
             send({"method": "item/completed", "params": {
                 **event, "item": {
-                    "type": "agentMessage", "id": "progress", "phase": "commentary", "text": "Checking the results.",
+                    "type": "agentMessage", "id": "progress", "phase": "commentary", "text": "Checking **the results**.",
                 },
             }})
             send({"id": message["id"], "result": {"turn": turn}})
