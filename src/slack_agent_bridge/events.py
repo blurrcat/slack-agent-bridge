@@ -127,7 +127,7 @@ class ApprovalPreview:
     """Display data for an approval request."""
     tool_name: str
     reason: str | None
-    detail_rows: tuple[tuple[str, str], ...]
+    detail_rows: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

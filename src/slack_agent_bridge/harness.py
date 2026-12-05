@@ -261,13 +261,7 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         command_kind = as_string(params.get("kind"))
         if command_kind in ("writeStdin", "humanCommand"):
             tool_name = command_kind
-    context = as_object(params.get("networkApprovalContext"))
-    details = tuple(
-        (label, value)
-        for key, label in (("host", "Host"), ("protocol", "Protocol"))
-        if (value := (as_string(context.get(key)) or "").strip())
-    )
-    preview = ApprovalPreview(tool_name, reason, details)
+    preview = ApprovalPreview(tool_name, reason)
     return HarnessApproval(preview, decisions, permissions_json)
 
 

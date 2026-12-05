@@ -18,7 +18,7 @@ modes = {}
 held_ack = None
 initialized = False
 approval_prompts = {
-    "approve", "approve-long", "approve-network", "approve-socks", "approve-once-only", "approve-stdin",
+    "approve", "approve-long", "approve-network", "approve-once-only", "approve-stdin",
     "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup",
 }
 requested_permissions = {"network": {"enabled": True}}
@@ -49,7 +49,9 @@ def approval(thread, turn, prompt):
         "method": "item/permissions/requestApproval" if prompt.startswith("permissions") else "item/commandExecution/requestApproval",
         "params": {
             "threadId": thread, "turnId": turn["id"],
-            **({"permissions": permissions} if prompt.startswith("permissions") else {"command": "echo test --token=fixture-secret"}),
+            **({"permissions": permissions} if prompt.startswith("permissions") else {}),
+            **({"command": "echo test --token=fixture-secret"}
+               if not prompt.startswith("permissions") and prompt != "approve-network" else {}),
             **({"availableDecisions": ["accept", "cancel"]} if prompt == "approve-once-only" else {}),
             **({
                 "networkApprovalContext": {
@@ -57,8 +59,6 @@ def approval(thread, turn, prompt):
                 },
                 "reason": "Fetch the public docs. <@UOTHER>",
             } if prompt == "approve-network" else {}),
-            **({"networkApprovalContext": {"host": "example.org:1080", "protocol": "socks5Tcp"}}
-               if prompt == "approve-socks" else {}),
             **({"kind": "writeStdin"} if prompt == "approve-stdin" else {}),
             **({"reason": "Long justification. " * 250} if prompt == "approve-long" else {}),
         },
