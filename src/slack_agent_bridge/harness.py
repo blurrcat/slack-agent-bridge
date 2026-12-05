@@ -6,9 +6,11 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .events import (
     ApprovalDecision, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
@@ -248,14 +250,39 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
     kind = _APPROVALS.get(method)
     if kind is None:
         return None
-    details = tuple(
-        (label, value if isinstance(value, str) else json.dumps(value))
-        for name, label in _APPROVAL_FIELDS if (value := params.get(name)) is not None
-    )
+    if kind == "command" and all(params.get(name) in (None, "") for name in ("command", "networkApprovalContext")):
+        return None
+
+    reason = (as_string(params.get("reason")) or "").strip() or None
+    network_url = _network_url(as_object(params.get("networkApprovalContext"))) if kind == "command" else None
     raw_decisions = params.get("availableDecisions")
     decisions = tuple(value for value in raw_decisions if isinstance(value, str)) if isinstance(raw_decisions, list) else None
-    permissions_json = json.dumps(as_object(params.get("permissions"))) if kind == "permissions" else None
-    return HarnessApproval(kind, details, decisions, permissions_json)
+    permissions = as_object(params.get("permissions")) if kind == "permissions" else {}
+    permissions_json = json.dumps(permissions) if kind == "permissions" else None
+    details = []
+    if as_object(permissions.get("network")).get("enabled") is True:
+        details.append(("Network access", "Requested"))
+    if as_object(permissions.get("fileSystem")):
+        details.append(("File system access", "Requested"))
+    return HarnessApproval(kind, reason, network_url, tuple(details), decisions, permissions_json)
+
+
+def _network_url(context: Dynamic) -> str | None:
+    """Only link a structured HTTP(S) destination with a host and optional port."""
+    protocol = context.get("protocol")
+    host = as_string(context.get("host"))
+    if protocol not in ("http", "https") or not host or len(host) > 259:
+        return None
+    if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]{1,5})?", host):
+        return None
+    url = f"{protocol}://{host}"
+    try:
+        parts = urlsplit(url)
+        if parts.hostname and (parts.port is None or parts.port > 0):
+            return url
+    except ValueError:
+        pass
+    return None
 
 
 _APPROVALS = {
@@ -263,7 +290,3 @@ _APPROVALS = {
     "item/fileChange/requestApproval": "file changes",
     "item/permissions/requestApproval": "permissions",
 }
-_APPROVAL_FIELDS = (
-    ("command", "Command"), ("cwd", "Working directory"), ("grantRoot", "Requested root"),
-    ("networkApprovalContext", "Network request"), ("permissions", "Permissions"), ("reason", "Reason"),
-)

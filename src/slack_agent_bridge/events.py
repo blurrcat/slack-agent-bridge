@@ -126,7 +126,9 @@ ApprovalDecision = Literal["accept", "acceptForSession", "decline"]
 class HarnessApproval:
     """Typed approval details and options, not an authorization decision."""
     kind: str
-    details: tuple[tuple[str, str], ...]
+    reason: str | None
+    network_url: str | None
+    permission_details: tuple[tuple[str, str], ...]
     available_decisions: tuple[str, ...] | None = None
     permissions_json: str | None = None
 

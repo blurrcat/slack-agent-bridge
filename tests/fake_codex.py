@@ -45,9 +45,18 @@ def approval(thread, turn, prompt):
         "method": "item/permissions/requestApproval" if prompt.startswith("permissions") else "item/commandExecution/requestApproval",
         "params": {
             "threadId": thread, "turnId": turn["id"],
-            **({"permissions": permissions} if prompt.startswith("permissions") else {"command": "echo test"}),
+            **({"permissions": permissions} if prompt.startswith("permissions") else {"command": "echo test --token=fixture-secret"}),
             **({"availableDecisions": ["accept", "cancel"]} if prompt == "approve-once-only" else {}),
-            "reason": "Long justification. " * 250 if prompt == "approve-long" else None,
+            **({
+                "networkApprovalContext": {
+                    "host": "example.org", "protocol": "https", "output": "fixture-raw-output",
+                },
+                "reason": "Fetch the public docs. <@UOTHER>",
+            } if prompt == "approve-network" else {}),
+            **({"networkApprovalContext": {
+                "host": "example.org/path?token=fixture-secret", "protocol": "https",
+            }} if prompt == "approve-unsafe-network" else {}),
+            **({"reason": "Long justification. " * 250} if prompt == "approve-long" else {}),
         },
     })
 
@@ -238,14 +247,14 @@ for line in sys.stdin:
                 file.write("recovering\n")
             send({"id": message["id"], "result": {"turn": turn}})
             continue
-        if prompt in {"hold", "approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
+        if prompt in {"hold", "approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-once-only", "permissions", "permissions-large", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
             active[thread] = turn
             modes[thread] = prompt
             send({"method": "item/completed", "params": {
                 "threadId": thread, "turnId": turn["id"],
                 "item": {"type": "commandExecution", "status": "completed", "aggregatedOutput": "DO NOT EXPOSE"},
             }})
-            if prompt in {"approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup"}:
+            if prompt in {"approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-once-only", "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup"}:
                 approval(thread, turn, prompt)
             elif prompt in {"question", "secret-question"}:
                 request_id = f"question-for-{turn['id']}"

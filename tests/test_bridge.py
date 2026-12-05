@@ -199,10 +199,45 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("3.000000", "!done", root="1.000000")
             await slack.closed("1.000000")
 
+    async def test_approval_card_shows_reason_and_clickable_url(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve-network")
+            card = await slack.card("1.000000")
+            heading, reason, details, actions = card["blocks"]
+            self.assertEqual(heading["text"]["text"], ":wrench: *Approve command?*")
+            self.assertEqual(reason["text"], {
+                "type": "plain_text", "text": "Fetch the public docs. <@UOTHER>",
+            })
+            self.assertEqual(details["text"]["text"], "- URL: <https://example.org>")
+            self.assertEqual(actions["type"], "actions")
+            self.assertNotIn("fixture-secret", str(card))
+            self.assertNotIn("fixture-raw-output", str(card))
+            self.assertFalse(card["unfurl_links"])
+
+    async def test_approval_card_omits_missing_reason_and_details(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve")
+            card = await slack.card("1.000000")
+            heading, actions = card["blocks"]
+            self.assertEqual(heading["text"], {"type": "mrkdwn", "text": ":wrench: *Approve command?*"})
+            self.assertEqual(actions["type"], "actions")
+            self.assertNotIn("fixture-secret", str(card))
+
+    async def test_approval_card_omits_unsafe_network_destination(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve-unsafe-network")
+            card = await slack.card("1.000000")
+            self.assertEqual([block["type"] for block in card["blocks"]], ["section", "actions"])
+            self.assertNotIn("fixture-secret", str(card))
+            await slack.click(card, "Reject")
+            await slack.posted("1.000000", "decision: decline")
+
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "permissions")
-            await slack.click(await slack.card("1.000000"), "Approve")
+            card = await slack.card("1.000000")
+            self.assertEqual(card["blocks"][1]["text"]["text"], "- Network access: Requested")
+            await slack.click(card, "Approve")
             await slack.posted("1.000000", "decision: session")
 
     async def test_expired_card_is_deleted_only_when_clicked(self):
@@ -449,8 +484,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "approve-long")
             card = await slack.card("1.000000")
-            preview = card["blocks"][0]["text"]["text"]
-            self.assertIn("Command: echo test", preview)
+            preview = card["blocks"][1]["text"]["text"]
+            self.assertTrue(preview.startswith("Long justification."))
             self.assertIn("[Approval details trimmed]", preview)
             self.assertLessEqual(len(preview), 3000)
             self.assertNotIn("Long justification", card["text"])

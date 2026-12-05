@@ -222,11 +222,6 @@ class Bridge:
         if thread is None or request is None:
             await self._harness.reject_request(event.key.request_id)
             return
-        if request.kind == "command" and not any(
-            label in {"Command", "Network request"} and value for label, value in request.details
-        ):
-            await self._harness.reject_request(event.key.request_id)
-            return
 
         buttons = []
         for decision, label in _BUTTONS:
@@ -243,9 +238,7 @@ class Bridge:
             self._outbox.reply(thread, "This approval request is too large for a Slack button and was rejected.")
             return
 
-        text = "\n".join((f"Codex requests approval for {request.kind}.",
-                          *(f"{label}: {value}" for label, value in request.details)))
-        self._outbox.post_card(thread, event.key.request_id, text, tuple(buttons))
+        self._outbox.post_card(thread, event.key.request_id, request, tuple(buttons))
 
     async def _close_session(self, thread: SlackThread, session_id: str, turn_id: str | None) -> None:
         """Send any interrupt and unsubscribe before dropping live routing."""
