@@ -125,7 +125,7 @@ ApprovalDecision = Literal["accept", "acceptForSession", "decline"]
 @dataclass(frozen=True)
 class ApprovalPreview:
     """Display data for an approval request."""
-    kind: str
+    tool_name: str
     reason: str | None
     network_url: str | None
     detail_rows: tuple[tuple[str, str], ...]

@@ -89,7 +89,7 @@ class SlackOutbox:
             case _Card(thread, _, preview, buttons):
                 await self._web.chat_postMessage(
                     channel=thread.channel_id, thread_ts=thread.root_ts,
-                    text=f"Approve {preview.kind}? The bridge owner can respond.",
+                    text=f"Approve {preview.tool_name}? The bridge owner can respond.",
                     unfurl_links=False, unfurl_media=False,
                     blocks=[
                         *_approval_sections(preview),
@@ -156,7 +156,7 @@ def _plain(text: str) -> dict[str, str]:
 
 def _approval_sections(preview: ApprovalPreview) -> list[dict[str, str | dict[str, str]]]:
     sections: list[dict[str, str | dict[str, str]]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f":wrench: *Approve {preview.kind}?*"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f":wrench: *Approve {preview.tool_name}?*"}},
     ]
     if preview.reason:
         sections.append({"type": "section", "text": _plain(_preview(preview.reason))})

@@ -247,29 +247,29 @@ def _parse_request(method: str, request_id: int | str, params: Dynamic) -> Harne
 
 def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
     """Project supported approvals into typed, immutable data."""
-    kind = _APPROVALS.get(method)
-    if kind is None:
+    tool_name = _APPROVALS.get(method)
+    if tool_name is None:
         return None
-    if kind == "command" and all(params.get(name) in (None, "") for name in ("command", "networkApprovalContext")):
+    if tool_name == "commandExecution" and all(params.get(name) in (None, "") for name in ("command", "networkApprovalContext")):
         return None
 
     reason = (as_string(params.get("reason")) or "").strip() or None
     if reason and _CREDENTIAL_IN_REASON.search(reason):
         reason = "[Reason omitted because it may contain credentials]"
-    network = as_object(params.get("networkApprovalContext")) if kind == "command" else {}
+    network = as_object(params.get("networkApprovalContext")) if tool_name == "commandExecution" else {}
     destination = _network_destination(network)
     protocol = network.get("protocol")
     network_url = f"{protocol}://{destination}" if destination and protocol in ("http", "https") else None
     raw_decisions = params.get("availableDecisions")
     decisions = tuple(value for value in raw_decisions if isinstance(value, str)) if isinstance(raw_decisions, list) else None
-    permissions = as_object(params.get("permissions")) if kind == "permissions" else {}
-    permissions_json = json.dumps(permissions) if kind == "permissions" else None
+    permissions = as_object(params.get("permissions")) if tool_name == "permissions" else {}
+    permissions_json = json.dumps(permissions) if tool_name == "permissions" else None
     details = []
     if destination and protocol in ("socks5Tcp", "socks5Udp"):
         transport = "TCP" if protocol == "socks5Tcp" else "UDP"
         details.append(("Destination", f"{destination} (SOCKS5 {transport})"))
     actions = params.get("commandActions")
-    if kind == "command" and isinstance(actions, list):
+    if tool_name == "commandExecution" and isinstance(actions, list):
         action_types = [as_object(action).get("type") for action in actions]
         for action_type, label in (("read", "Read files"), ("listFiles", "List files"), ("search", "Search files")):
             if action_type in action_types:
@@ -282,7 +282,12 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         modes = [as_object(entry).get("access") for entry in entries] if isinstance(entries, list) else []
         access = [mode for mode in ("read", "write") if file_system.get(mode) or mode in modes]
         details.append(("File system access", ", ".join(access) or "Requested"))
-    preview = ApprovalPreview(kind, reason, network_url, tuple(details))
+    if tool_name == "commandExecution":
+        # The approval protocol exposes these subtypes without naming the originating shell tool.
+        command_kind = as_string(params.get("kind"))
+        if command_kind in ("writeStdin", "humanCommand"):
+            tool_name = command_kind
+    preview = ApprovalPreview(tool_name, reason, network_url, tuple(details))
     return HarnessApproval(preview, decisions, permissions_json)
 
 
@@ -303,8 +308,8 @@ def _network_destination(context: Dynamic) -> str | None:
 
 
 _APPROVALS = {
-    "item/commandExecution/requestApproval": "command",
-    "item/fileChange/requestApproval": "file changes",
+    "item/commandExecution/requestApproval": "commandExecution",
+    "item/fileChange/requestApproval": "fileChange",
     "item/permissions/requestApproval": "permissions",
 }
 

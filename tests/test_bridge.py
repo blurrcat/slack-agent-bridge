@@ -204,7 +204,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "approve-network")
             card = await slack.card("1.000000")
             heading, reason, details, actions = card["blocks"]
-            self.assertEqual(heading["text"]["text"], ":wrench: *Approve command?*")
+            self.assertEqual(heading["text"]["text"], ":wrench: *Approve commandExecution?*")
             self.assertEqual(reason["text"], {
                 "type": "plain_text", "text": "Fetch the public docs. <@UOTHER>",
             })
@@ -219,9 +219,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "approve")
             card = await slack.card("1.000000")
             heading, actions = card["blocks"]
-            self.assertEqual(heading["text"], {"type": "mrkdwn", "text": ":wrench: *Approve command?*"})
+            self.assertEqual(heading["text"], {"type": "mrkdwn", "text": ":wrench: *Approve commandExecution?*"})
             self.assertEqual(actions["type"], "actions")
             self.assertNotIn("fixture-secret", str(card))
+
+    async def test_approval_card_names_the_terminal_input_action(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve-stdin")
+            card = await slack.card("1.000000")
+            self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve writeStdin?*")
 
     async def test_approval_card_omits_unsafe_network_destination(self):
         async with running_bridge() as slack:
@@ -243,6 +249,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "permissions")
             card = await slack.card("1.000000")
+            self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve permissions?*")
             self.assertEqual(card["blocks"][1]["text"]["text"], "- Network access: Requested")
             await slack.click(card, "Approve")
             await slack.posted("1.000000", "decision: session")
