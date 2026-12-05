@@ -159,6 +159,36 @@ for line in sys.stdin:
                 continue
         turn = {"id": f"turn-{next(turns)}", "status": "inProgress"}
         send({"method": "turn/started", "params": {"threadId": thread, "turn": turn}})
+        if prompt == "progress-with-tools":
+            event = {"threadId": thread, "turnId": turn["id"]}
+            send({"method": "item/started", "params": {
+                **event, "item": {"type": "commandExecution", "id": "command", "command": "tool arguments"},
+            }})
+            send({"method": "item/commandExecution/outputDelta", "params": {
+                **event, "itemId": "command", "delta": "tool output",
+            }})
+            send({"method": "item/completed", "params": {
+                **event, "item": {"type": "commandExecution", "id": "command", "status": "completed"},
+            }})
+            send({"method": "item/completed", "params": {
+                **event, "item": {"type": "reasoning", "id": "reasoning", "summary": ["internal reasoning"]},
+            }})
+            for delta in ("Checking ", "the results."):
+                send({"method": "item/agentMessage/delta", "params": {
+                    **event, "itemId": "progress", "delta": delta,
+                }})
+            send({"method": "item/completed", "params": {
+                **event, "item": {
+                    "type": "agentMessage", "id": "progress", "phase": "commentary", "text": "Checking the results.",
+                },
+            }})
+            send({"id": message["id"], "result": {"turn": turn}})
+            wait_for_gate(".complete-turn")
+            send({"method": "item/completed", "params": {
+                **event, "item": {"type": "agentMessage", "id": "answer", "phase": "final_answer", "text": "Done."},
+            }})
+            completed(thread, turn)
+            continue
         if prompt == "reply-before-completion":
             for text in ("first answer", "second answer"):
                 send({"method": "item/completed", "params": {

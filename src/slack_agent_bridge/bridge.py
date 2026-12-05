@@ -17,7 +17,7 @@ from slack_sdk.web.async_client import AsyncWebClient
 from .approval_metadata import MAX_BUTTON_VALUE, Approval, decode_approval, encode_approval
 from .config import Config
 from .events import (
-    ApprovalDecision, HarnessEvent, HarnessItemCompleted,
+    ApprovalDecision, HarnessEvent, HarnessAgentMessageCompleted,
     HarnessRequestReceived, HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted,
     SlackApprovalCardPostFailed, SlackEvent, SlackInteractionReceived, SlackMessage, SlackMessagePosted,
     SlackReactionAdded, SlackReactionRemoved, SlackReplyPosted, SlackThread,
@@ -105,8 +105,8 @@ class Bridge:
                 await self._on_card_post_failed(event)
             case HarnessTurnStarted():
                 self._on_turn_started(event)
-            case HarnessItemCompleted():
-                self._on_item_completed(event)
+            case HarnessAgentMessageCompleted():
+                self._on_agent_message_completed(event)
             case HarnessTurnCompleted():
                 self._on_turn_completed(event)
             case HarnessRequestReceived():
@@ -201,8 +201,8 @@ class Bridge:
     def _on_turn_started(self, event: HarnessTurnStarted) -> None:
         self._store.record_turn_started(event)
 
-    def _on_item_completed(self, event: HarnessItemCompleted) -> None:
-        if (reply := self._store.route_item(event)) is not None:
+    def _on_agent_message_completed(self, event: HarnessAgentMessageCompleted) -> None:
+        if (reply := self._store.route_agent_message(event)) is not None:
             self._outbox.reply(*reply)
 
     def _on_turn_completed(self, event: HarnessTurnCompleted) -> None:

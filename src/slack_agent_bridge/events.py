@@ -96,13 +96,11 @@ class HarnessTurnStarted(HarnessEvent):
 
 
 @dataclass(frozen=True)
-class HarnessItemCompleted(HarnessEvent):
-    """A completed item; only agent messages carry text."""
+class HarnessAgentMessageCompleted(HarnessEvent):
+    """Completed assistant text, including commentary and answers."""
     session_id: str
     turn_id: str
-    kind: str
-    status: str | None = None
-    text: str | None = None
+    text: str
 
 
 @dataclass(frozen=True)

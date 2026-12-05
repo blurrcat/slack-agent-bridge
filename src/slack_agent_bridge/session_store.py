@@ -9,7 +9,7 @@ from enum import Enum, auto
 from typing import Self
 
 from .events import (
-    HarnessItemCompleted, HarnessTurnCompleted, HarnessTurnStarted,
+    HarnessAgentMessageCompleted, HarnessTurnCompleted, HarnessTurnStarted,
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
 )
 from .json_decode import as_bool, as_object, as_string
@@ -126,15 +126,12 @@ class SessionStore:
         if session is not None and (session.current_turn is None or session.current_turn.turn_id != event.turn_id):
             session.current_turn = event
 
-    def route_item(self, event: HarnessItemCompleted) -> tuple[SlackThread, str] | None:
+    def route_agent_message(self, event: HarnessAgentMessageCompleted) -> tuple[SlackThread, str] | None:
         """Forward completed agent messages from live sessions."""
-        if event.kind != "agentMessage":
-            return None
         session = self._live_by_id(event.session_id)
         if session is None:
             return None
-        text = event.text or ""
-        return (session.thread, text) if text.strip() else None
+        return (session.thread, event.text) if event.text.strip() else None
 
     def finish_turn(self, event: HarnessTurnCompleted) -> SlackThread | None:
         session = self._live_by_id(event.session_id)

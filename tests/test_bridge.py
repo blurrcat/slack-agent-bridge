@@ -218,6 +218,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             reply = next(i for i, (_, v) in enumerate(slack.observed) if _posted_text(v) == "codex-2: second session")
             self.assertLess(reaction, reply)
 
+    async def test_posts_worker_commentary_and_final_answer_without_tool_updates(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "progress-with-tools")
+            try:
+                await slack.posted("1.000000", "Checking the results.")
+            finally:
+                slack.harness_trace.with_suffix(".complete-turn").touch()
+
+            await slack.posted("1.000000", "Done.")
+            await slack.message("2.000000", "follow-up", root="1.000000")
+            await slack.posted("1.000000", "codex-1: follow-up")
+            replies = [_posted_text(v) for name, v in slack.observed if name == "chat_postMessage"]
+            self.assertEqual(replies, ["Checking the results.", "Done.", "codex-1: follow-up"])
+
     async def test_posts_each_answer_before_the_turn_completes(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "reply-before-completion")
