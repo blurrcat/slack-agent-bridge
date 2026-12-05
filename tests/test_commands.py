@@ -4,8 +4,11 @@ from slack_agent_bridge.commands import CloseCommand, InterruptCommand, JoinComm
 
 
 class CommandParserTests(unittest.TestCase):
-    def test_close_aliases_with_and_without_connector_attribution(self):
-        for text in (" !done ", "!end", "!done *Sent using* <@UCONNECTOR>", "!end *Sent using* <@UCONNECTOR>"):
+    def test_close_aliases_match_by_prefix(self):
+        for text in (
+            " !done ", "!end", "!done now", "!endpoint", "!end\nnow",
+            "!done *Sent using* <@UCONNECTOR>", "!end *Sent using* <@UCONNECTOR>",
+        ):
             with self.subTest(text=text):
                 self.assertEqual(parse_command(text), CloseCommand())
 
@@ -18,8 +21,7 @@ class CommandParserTests(unittest.TestCase):
     def test_ordinary_text_and_unsupported_command_forms(self):
         for text in (
             "done", "end", "done *Sent using* <@UCONNECTOR>", "end *Sent using* <@UCONNECTOR>",
-            "!done now", "!end *Sent using* <@UCONNECTOR> now", "!done  *Sent using* <@UCONNECTOR>",
-            "!esc *Sent using* <@UCONNECTOR>", "!join\tthread",
+            "please !done", "!esc now", "!escape", "!join\tthread", "!joining thread",
         ):
             with self.subTest(text=text):
                 self.assertIsNone(parse_command(text))

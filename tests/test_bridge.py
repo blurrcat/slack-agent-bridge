@@ -76,13 +76,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 [card],
             )
 
-    async def test_owner_connector_commands_close_silently(self):
-        for command in ("!done", "!end"):
+    async def test_owner_close_prefixes_close_silently(self):
+        for command in ("!done *Sent using* <@UCONNECTOR>", "!end now", "!done123"):
             with self.subTest(command=command):
                 async with running_bridge() as slack:
                     await slack.message("1.000000", "no-prompt-receipt")
                     card = await slack.card("1.000000")
-                    await slack.message("2.000000", f"{command} *Sent using* <@UCONNECTOR>", root="1.000000")
+                    await slack.message("2.000000", command, root="1.000000")
                     async with asyncio.timeout(1):
                         await slack.closed("1.000000")
                     slack.web.pins_remove.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
@@ -116,7 +116,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("4.000000", "unknown bot follow-up", root="3.000000", bot="BUNKNOWN")
             await slack.message("4.100000", "unknown user follow-up", root="3.000000", user="UUNKNOWN")
             await slack.message("4.200000", "!done", root="3.000000", bot="BFLOW")
-            await slack.message("4.250000", "!done *Sent using* <@UCONNECTOR>", root="3.000000", bot="BFLOW")
+            await slack.message("4.250000", "!done123", root="3.000000", bot="BFLOW")
             await slack.message("4.300000", "guest follow-up", root="3.000000", user="UGUEST")
             await slack.message("4.400000", "bot follow-up", root="3.000000", bot="BFLOW")
             await slack.message("5.000000", "done", root="3.000000")
@@ -143,7 +143,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "hold", user="UGUEST")
             await slack.card("1.000000")
             await slack.message("2.000000", "!done", root="1.000000", user="UGUEST")
-            await slack.message("2.500000", "!end *Sent using* <@UCONNECTOR>", root="1.000000", user="UGUEST")
+            await slack.message("2.500000", "!end now", root="1.000000", user="UGUEST")
             await slack.message("3.000000", "change course", root="1.000000", user="UGUEST")
             await slack.posted("1.000000", "steered: change course")
             first_card = await slack.card("1.000000")

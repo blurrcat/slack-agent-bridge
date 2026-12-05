@@ -1,6 +1,5 @@
 """Recognize bridge commands in Slack message text."""
 
-import re
 from dataclasses import dataclass
 
 
@@ -27,12 +26,11 @@ def parse_command(text: str) -> Command | None:
     if not text.startswith("!"):
         return None
 
+    if text.startswith(("!done", "!end")):
+        return CloseCommand()
+
     verb, _, argument = text.partition(" ")
     match verb:
-        case "!done" | "!end":
-            # The Slack connector appends this attribution to owner messages.
-            if not argument or re.fullmatch(r"\*Sent using\* <@U[A-Z0-9]+>", argument):
-                return CloseCommand()
         case "!esc":
             if not argument:
                 return InterruptCommand()
