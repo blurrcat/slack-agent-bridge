@@ -254,8 +254,8 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         return None
 
     reason = (as_string(params.get("reason")) or "").strip() or None
-    if reason and _CREDENTIAL_IN_REASON.search(reason):
-        reason = "[Reason omitted because it may contain credentials]"
+    if reason:
+        reason = _CREDENTIAL_IN_REASON.sub("[redacted]", reason)
     network = as_object(params.get("networkApprovalContext")) if tool_name == "commandExecution" else {}
     destination = _network_destination(network)
     protocol = network.get("protocol")
@@ -313,9 +313,11 @@ _APPROVALS = {
     "item/permissions/requestApproval": "permissions",
 }
 
-# Reasons are free text. Suppress recognizable credentials before posting the preview.
+# Reasons are free text. Redact recognizable credentials before posting the preview.
 _CREDENTIAL_IN_REASON = re.compile(
-    r"\b(?:authorization|[\w-]*(?:token|password|secret|api[_-]?key))\s*[:=]\s*\S"
-    r"|\bBearer\s+[\w.-]+|https?://[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"\b(?:authorization|[\w-]*(?:token|password|secret|api[_-]?key))\s*[:=]\s*"
+    r"""(?:Bearer\s+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)"""
+    r"|\bBearer\s+\S+|https?://[^\s/]+@[^\s]+"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
     re.IGNORECASE,
 )

@@ -234,7 +234,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "approve-unsafe-network")
             card = await slack.card("1.000000")
             self.assertEqual([block["type"] for block in card["blocks"]], ["section", "section", "actions"])
-            self.assertIn("Reason omitted", card["blocks"][1]["text"]["text"])
+            self.assertEqual(card["blocks"][1]["text"]["text"], "Use [redacted]")
             self.assertNotIn("fixture-secret", str(card))
             await slack.click(card, "Reject")
             await slack.posted("1.000000", "decision: decline")
