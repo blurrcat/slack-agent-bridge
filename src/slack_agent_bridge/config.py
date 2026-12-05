@@ -34,6 +34,7 @@ class Config:
     codex_cwd: Path | None = None
     state_path: Path = field(default_factory=default_state_path)
     codex_developer_instructions: str | None = None
+    transport: str = "socket"
 
 
 def load_config(args: Namespace) -> Config:
@@ -113,11 +114,17 @@ def parse_config(data: object) -> Config:
     instructions = data.get("codex_developer_instructions")
     if instructions is not None and (not isinstance(instructions, str) or not instructions.strip()):
         raise ConfigError("codex_developer_instructions must be a nonempty string.")
+    transport = data.get("transport", "socket")
+    if transport not in ("socket", "polling"):
+        raise ConfigError("transport must be socket or polling.")
+    if transport == "polling" and state_path is None:
+        raise ConfigError("Polling requires an explicit state_path for the private Inbox.")
     return Config(
+        transport=transport,
         inbox_channel_id=required("inbox_channel_id", ("C", "G")),
         owner_user_id=required("owner_user_id", ("U", "W")),
-        slack_app_token=required("slack_app_token", ("xapp-",)),
-        slack_bot_token=required("slack_bot_token", ("xoxb-",)),
+        slack_app_token=required("slack_app_token", ("xapp-",)) if transport == "socket" else "",
+        slack_bot_token=required("slack_bot_token", ("xoxb-",)) if transport == "socket" else "",
         allowed_user_ids=frozenset(strings("allowed_user_ids")),
         allowed_bot_ids=frozenset(strings("allowed_bot_ids")),
         codex_binary=command[0],

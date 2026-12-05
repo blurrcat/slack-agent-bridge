@@ -158,6 +158,9 @@ class SessionStore:
         session.id = session_id
         session.attached = True
 
+    def open_threads(self) -> tuple[SlackThread, ...]:
+        return tuple(thread for thread, session in self._threads.items() if not session.closed)
+
     def thread_for_session(self, session_id: str) -> SlackThread | None:
         session = self._live_by_id(session_id)
         return session.thread if session is not None else None
