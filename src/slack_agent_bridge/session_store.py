@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, auto
@@ -13,6 +14,10 @@ from .events import (
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
 )
 from .json_decode import as_bool, as_object, as_string
+
+
+# Slack adds this attribution to commands posted through the connector as a user.
+_CONNECTOR_CLOSE = re.compile(r"!(?:done|end) \*Sent using\* <@U[A-Z0-9]+>")
 
 
 class SessionStore:
@@ -100,7 +105,7 @@ class SessionStore:
         session_id = session.id if session.attached else None
         turn = session.current_turn
 
-        if command in {"!done", "!end"}:
+        if command in {"!done", "!end"} or _CONNECTOR_CLOSE.fullmatch(command):
             if event.bot_id is not None or event.user_id != self._owner_user_id:
                 return None
             if session_id is None:
