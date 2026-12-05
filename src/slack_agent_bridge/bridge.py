@@ -255,10 +255,9 @@ class Bridge:
         self._finish_close(thread)
 
     def _finish_close(self, thread: SlackThread) -> None:
-        """Record the close before queuing the unpin, check mark, and farewell."""
+        """Record the close before queuing the unpin and check mark."""
         self._store.mark_closed(thread)
         self._outbox.closed(thread)
-        self._outbox.reply(thread, "Bye.")
         log.info("Closed Agent Session for %s/%s", thread.channel_id, thread.root_ts)
 
     async def _persist_store(self) -> None:

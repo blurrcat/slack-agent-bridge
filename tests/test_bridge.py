@@ -61,13 +61,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_can_close_while_active_prompt_ack_is_outstanding(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "no-prompt-receipt")
-            await slack.card("1.000000")
+            card = await slack.card("1.000000")
             slack.web.pins_add.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
             await slack.message("2.000000", "!done", root="1.000000")
-            await slack.posted("1.000000", "Bye.")
+            await slack.closed("1.000000")
             slack.web.pins_remove.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
             self.assertEqual(slack.harness_trace.read_text().splitlines(),
                              ["started", "interrupt", "unsubscribe"])
+            await slack.message("3.000000", "other session")
+            await slack.posted("3.000000", "codex-2: other session")
+            self.assertEqual(
+                [value for method, value in slack.observed
+                 if method == "chat_postMessage" and value.get("thread_ts") == "1.000000"],
+                [card],
+            )
 
     async def test_prompt_cast_rejection_does_not_block_the_next_prompt(self):
         async with running_bridge() as slack:
@@ -117,12 +124,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.card("1.000000", after=first_card["ts"])
             await slack.message("5.000000", "!end", root="1.000000")
             await slack.message("6.000000", "must not run", root="1.000000")
-            await slack.posted("1.000000", "Bye.")
+            await slack.closed("1.000000")
             await slack.message("7.000000", "other session")
             await slack.posted("7.000000", "codex-2: other session")
             writes = [(method, value.get("name") or _posted_text(value)) for method, value in slack.observed]
-            self.assertLess(writes.index(("reactions_add", "white_check_mark")),
-                            writes.index(("chat_postMessage", "Bye.")))
+            self.assertEqual(
+                [_posted_text(value) for method, value in slack.observed
+                 if method == "chat_postMessage" and value.get("thread_ts") == "1.000000" and "blocks" not in value],
+                ["steered: change course"],
+            )
             self.assertFalse(any("must not run" in (text or "") for _, text in writes))
             slack.web.conversations_history.assert_not_awaited()
             self.assertFalse(any("DO NOT EXPOSE" in (text or "") for _, text in writes))
@@ -160,7 +170,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.find("chat_delete", lambda value: value["ts"] == card["ts"] and value["channel"] == card["channel"])
             await slack.click(card, "Approve once")
             await slack.message("3.000000", "!done", root="1.000000")
-            await slack.posted("1.000000", "Bye.")
+            await slack.closed("1.000000")
 
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:
@@ -315,7 +325,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 await slack.message("2.000000", "another")
                 await slack.posted("2.000000", "codex-2: another")
                 await slack.message("3.000000", "!done", root="2.000000")
-                await slack.posted("2.000000", "Bye.")
+                await slack.closed("2.000000")
                 while not snapshot_path.exists() or json.loads(snapshot_path.read_text()) != expected:
                     await asyncio.sleep(0.005)
 
@@ -501,6 +511,9 @@ class SlackHarness:
 
     async def posted(self, root, text):
         return await self.find("chat_postMessage", lambda v: v.get("thread_ts") == root and _posted_text(v) == text)
+
+    async def closed(self, root):
+        await self.find("reactions_add", lambda v: v["timestamp"] == root and v["name"] == "white_check_mark")
 
     async def click(self, card, label, *, user="UOWNER", channel="CINBOX", tamper=False, action_id=None):
         button = next(
