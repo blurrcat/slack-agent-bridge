@@ -227,10 +227,17 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "approve-unsafe-network")
             card = await slack.card("1.000000")
-            self.assertEqual([block["type"] for block in card["blocks"]], ["section", "actions"])
+            self.assertEqual([block["type"] for block in card["blocks"]], ["section", "section", "actions"])
+            self.assertIn("Reason omitted", card["blocks"][1]["text"]["text"])
             self.assertNotIn("fixture-secret", str(card))
             await slack.click(card, "Reject")
             await slack.posted("1.000000", "decision: decline")
+
+    async def test_approval_card_shows_socks_destination_without_a_web_link(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve-socks")
+            card = await slack.card("1.000000")
+            self.assertEqual(card["blocks"][1]["text"]["text"], "- Destination: example.org:1080 (SOCKS5 TCP)")
 
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:

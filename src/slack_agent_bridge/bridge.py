@@ -238,7 +238,7 @@ class Bridge:
             self._outbox.reply(thread, "This approval request is too large for a Slack button and was rejected.")
             return
 
-        self._outbox.post_card(thread, event.key.request_id, request, tuple(buttons))
+        self._outbox.post_card(thread, event.key.request_id, request.preview, tuple(buttons))
 
     async def _close_session(self, thread: SlackThread, session_id: str, turn_id: str | None) -> None:
         """Send any interrupt and unsubscribe before dropping live routing."""

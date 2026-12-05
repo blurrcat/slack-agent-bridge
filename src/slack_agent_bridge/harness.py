@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .events import (
-    ApprovalDecision, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
+    ApprovalDecision, ApprovalPreview, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
     HarnessRequestKey, HarnessRequestReceived,
     HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted,
 )
@@ -254,32 +254,49 @@ def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
         return None
 
     reason = (as_string(params.get("reason")) or "").strip() or None
-    network_url = _network_url(as_object(params.get("networkApprovalContext"))) if kind == "command" else None
+    if reason and _CREDENTIAL_IN_REASON.search(reason):
+        reason = "[Reason omitted because it may contain credentials]"
+    network = as_object(params.get("networkApprovalContext")) if kind == "command" else {}
+    destination = _network_destination(network)
+    protocol = network.get("protocol")
+    network_url = f"{protocol}://{destination}" if destination and protocol in ("http", "https") else None
     raw_decisions = params.get("availableDecisions")
     decisions = tuple(value for value in raw_decisions if isinstance(value, str)) if isinstance(raw_decisions, list) else None
     permissions = as_object(params.get("permissions")) if kind == "permissions" else {}
     permissions_json = json.dumps(permissions) if kind == "permissions" else None
     details = []
+    if destination and protocol in ("socks5Tcp", "socks5Udp"):
+        transport = "TCP" if protocol == "socks5Tcp" else "UDP"
+        details.append(("Destination", f"{destination} (SOCKS5 {transport})"))
+    actions = params.get("commandActions")
+    if kind == "command" and isinstance(actions, list):
+        action_types = [as_object(action).get("type") for action in actions]
+        for action_type, label in (("read", "Read files"), ("listFiles", "List files"), ("search", "Search files")):
+            if action_type in action_types:
+                details.append(("Command action", label))
     if as_object(permissions.get("network")).get("enabled") is True:
         details.append(("Network access", "Requested"))
-    if as_object(permissions.get("fileSystem")):
-        details.append(("File system access", "Requested"))
-    return HarnessApproval(kind, reason, network_url, tuple(details), decisions, permissions_json)
+    file_system = as_object(permissions.get("fileSystem"))
+    if file_system:
+        entries = file_system.get("entries")
+        modes = [as_object(entry).get("access") for entry in entries] if isinstance(entries, list) else []
+        access = [mode for mode in ("read", "write") if file_system.get(mode) or mode in modes]
+        details.append(("File system access", ", ".join(access) or "Requested"))
+    preview = ApprovalPreview(kind, reason, network_url, tuple(details))
+    return HarnessApproval(preview, decisions, permissions_json)
 
 
-def _network_url(context: Dynamic) -> str | None:
-    """Only link a structured HTTP(S) destination with a host and optional port."""
-    protocol = context.get("protocol")
+def _network_destination(context: Dynamic) -> str | None:
+    """Accept only a host with an optional port as a displayable destination."""
     host = as_string(context.get("host"))
-    if protocol not in ("http", "https") or not host or len(host) > 259:
+    if not host or len(host) > 259:
         return None
     if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]{1,5})?", host):
         return None
-    url = f"{protocol}://{host}"
     try:
-        parts = urlsplit(url)
+        parts = urlsplit(f"//{host}")
         if parts.hostname and (parts.port is None or parts.port > 0):
-            return url
+            return host
     except ValueError:
         pass
     return None
@@ -290,3 +307,10 @@ _APPROVALS = {
     "item/fileChange/requestApproval": "file changes",
     "item/permissions/requestApproval": "permissions",
 }
+
+# Reasons are free text. Suppress recognizable credentials before posting the preview.
+_CREDENTIAL_IN_REASON = re.compile(
+    r"\b(?:authorization|[\w-]*(?:token|password|secret|api[_-]?key))\s*[:=]\s*\S"
+    r"|\bBearer\s+[\w.-]+|https?://[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    re.IGNORECASE,
+)

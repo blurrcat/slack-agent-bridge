@@ -17,6 +17,10 @@ pending = {}
 modes = {}
 held_ack = None
 initialized = False
+approval_prompts = {
+    "approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-socks", "approve-once-only",
+    "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup",
+}
 requested_permissions = {"network": {"enabled": True}}
 
 
@@ -53,9 +57,12 @@ def approval(thread, turn, prompt):
                 },
                 "reason": "Fetch the public docs. <@UOTHER>",
             } if prompt == "approve-network" else {}),
-            **({"networkApprovalContext": {
-                "host": "example.org/path?token=fixture-secret", "protocol": "https",
-            }} if prompt == "approve-unsafe-network" else {}),
+            **({
+                "networkApprovalContext": {"host": "example.org/path?token=fixture-secret", "protocol": "https"},
+                "reason": "Use token=fixture-secret",
+            } if prompt == "approve-unsafe-network" else {}),
+            **({"networkApprovalContext": {"host": "example.org:1080", "protocol": "socks5Tcp"}}
+               if prompt == "approve-socks" else {}),
             **({"reason": "Long justification. " * 250} if prompt == "approve-long" else {}),
         },
     })
@@ -247,14 +254,14 @@ for line in sys.stdin:
                 file.write("recovering\n")
             send({"id": message["id"], "result": {"turn": turn}})
             continue
-        if prompt in {"hold", "approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-once-only", "permissions", "permissions-large", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
+        if prompt in approval_prompts | {"question", "secret-question"}:
             active[thread] = turn
             modes[thread] = prompt
             send({"method": "item/completed", "params": {
                 "threadId": thread, "turnId": turn["id"],
                 "item": {"type": "commandExecution", "status": "completed", "aggregatedOutput": "DO NOT EXPOSE"},
             }})
-            if prompt in {"approve", "approve-long", "approve-network", "approve-unsafe-network", "approve-once-only", "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup"}:
+            if prompt in approval_prompts:
                 approval(thread, turn, prompt)
             elif prompt in {"question", "secret-question"}:
                 request_id = f"question-for-{turn['id']}"

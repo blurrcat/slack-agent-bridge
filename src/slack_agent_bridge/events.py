@@ -123,12 +123,18 @@ ApprovalDecision = Literal["accept", "acceptForSession", "decline"]
 
 
 @dataclass(frozen=True)
-class HarnessApproval:
-    """Typed approval details and options, not an authorization decision."""
+class ApprovalPreview:
+    """Display data for an approval request."""
     kind: str
     reason: str | None
     network_url: str | None
-    permission_details: tuple[tuple[str, str], ...]
+    detail_rows: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class HarnessApproval:
+    """The approval preview and the options offered by Codex."""
+    preview: ApprovalPreview
     available_decisions: tuple[str, ...] | None = None
     permissions_json: str | None = None
 
