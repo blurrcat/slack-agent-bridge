@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypedDict
 
 from aiohttp import ClientError
 from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.web.async_client import AsyncWebClient
 
 from .events import SlackApprovalCardPostFailed, SlackEvent, SlackThread
+from .slack_markdown import Element, markdown_blocks
 
 
 log = logging.getLogger(__name__)
-_MARKDOWN_TEXT_LIMIT = 12_000
 
 
 class SlackOutbox:
@@ -71,15 +71,15 @@ class SlackOutbox:
             case _Pin(thread, pinned):
                 await self._write_pin(thread, pinned)
             case _Reply(thread, text):
-                # Escape Slack's special tags without breaking Markdown quotes and links.
-                markdown = re.sub(r"<([@!#][^<>\n]*)>", r"&lt;\1&gt;", text)
-                # Slack's SDK omits None arguments; use text only for oversized replies.
-                fits = len(markdown) <= _MARKDOWN_TEXT_LIMIT
+                formatting: _ReplyFormatting = {}
+                if blocks := markdown_blocks(text):
+                    formatting["blocks"] = blocks
                 await self._web.chat_postMessage(
                     channel=thread.channel_id, thread_ts=thread.root_ts,
-                    markdown_text=markdown if fits else None,
-                    text=None if fits else _escape(text),
+                    text=_escape(text),
+                    mrkdwn=False, parse="none", link_names=False,
                     unfurl_links=False, unfurl_media=False,
+                    **formatting,
                 )
             case _Card(thread, _, text, buttons):
                 await self._web.chat_postMessage(
@@ -119,6 +119,10 @@ class _Pin:
 class _Reaction:
     thread: SlackThread
     emoji: str
+
+
+class _ReplyFormatting(TypedDict, total=False):
+    blocks: list[Element]
 
 
 @dataclass(frozen=True)

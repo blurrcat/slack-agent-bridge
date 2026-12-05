@@ -143,7 +143,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("3.000000", "again", root="1.000000")
             await slack.posted("1.000000", "codex-1: again")
             self.assertEqual(
-                [_posted_text(v) for method, v in slack.observed if method == "chat_postMessage" and "blocks" not in v],
+                [_posted_text(v) for method, v in slack.observed if method == "chat_postMessage" and not _is_card(v)],
                 ["codex-1: again"],
             )
 
@@ -186,13 +186,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "question")
             await slack.posted("1.000000", "decision: rejected")
-            self.assertFalse(any("blocks" in value for _, value in slack.observed))
+            self.assertFalse(any(_is_card(value) for _, value in slack.observed))
 
     async def test_secrets_are_not_requested_in_slack(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "secret-question")
             await slack.posted("1.000000", "decision: rejected")
-            self.assertFalse(any("blocks" in value for _, value in slack.observed))
+            self.assertFalse(any(_is_card(value) for _, value in slack.observed))
 
     async def test_bridge_dispatches_during_slow_slack_write_and_worker_stays_fifo(self):
         release = asyncio.Event()
@@ -224,7 +224,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "progress-with-tools")
             try:
-                await slack.posted("1.000000", "Checking the results.")
+                progress = await slack.posted("1.000000", "Checking **the results**.")
+                self.assertIn(
+                    {"type": "text", "text": "the results", "style": {"bold": True}},
+                    progress["blocks"][0]["elements"][0]["elements"],
+                )
             finally:
                 slack.harness_trace.with_suffix(".complete-turn").touch()
 
@@ -232,7 +236,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("2.000000", "follow-up", root="1.000000")
             await slack.posted("1.000000", "codex-1: follow-up")
             replies = [_posted_text(v) for name, v in slack.observed if name == "chat_postMessage"]
-            self.assertEqual(replies, ["Checking the results.", "Done.", "codex-1: follow-up"])
+            self.assertEqual(replies, ["Checking **the results**.", "Done.", "codex-1: follow-up"])
 
     async def test_posts_each_answer_before_the_turn_completes(self):
         async with running_bridge() as slack:
@@ -271,7 +275,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_approval_card_post_does_not_leave_codex_waiting(self):
         async def fail_cards(method, args):
-            if method == "chat_postMessage" and "blocks" in args:
+            if method == "chat_postMessage" and _is_card(args):
                 raise TimeoutError
 
         async with running_bridge(before_write=fail_cards) as slack:
@@ -359,13 +363,60 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.posted("1.000000", "codex-1: new prompt")
             self.assertEqual(slack.harness_trace.read_text().splitlines(), ["started", "recovering", "prompt received"])
 
-    async def test_agent_reply_uses_standard_markdown(self):
-        answer = "**bold** and [a link](https://example.test)\n\n> quoted text"
+    async def test_agent_reply_formats_markdown_in_the_session_thread(self):
+        answer = (
+            "Summary\n\n## Results\n\n**bold** and *italic*\nnext line\n\n"
+            "- [a link](https://example.test)\n- `a_b`\n\n"
+            "```python\n  print('<&>')\n\n  # keep spacing\n```"
+        )
         async with running_bridge() as slack:
             await slack.message("1.000000", answer)
-            posted = await slack.posted("1.000000", f"codex-1: {answer}")
-            self.assertEqual(posted["markdown_text"], f"codex-1: {answer}")
-            self.assertIsNone(posted.get("text"))
+            posted = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "1.000000")
+            self.assertFalse(posted["unfurl_links"])
+            self.assertFalse(posted["unfurl_media"])
+            _, heading, paragraph, items, code = posted["blocks"][0]["elements"]
+            self.assertEqual(heading["elements"], [{"type": "text", "text": "Results", "style": {"bold": True}}])
+            self.assertEqual(paragraph["elements"], [
+                {"type": "text", "text": "bold", "style": {"bold": True}},
+                {"type": "text", "text": " and "},
+                {"type": "text", "text": "italic", "style": {"italic": True}},
+                {"type": "text", "text": "\n"},
+                {"type": "text", "text": "next line"},
+            ])
+            self.assertEqual(items["type"], "rich_text_list")
+            self.assertEqual(items["elements"][0]["elements"], [
+                {"type": "link", "url": "https://example.test", "text": "a link"},
+            ])
+            self.assertEqual(items["elements"][1]["elements"], [
+                {"type": "text", "text": "a_b", "style": {"code": True}},
+            ])
+            self.assertEqual(code, {"type": "rich_text_preformatted", "elements": [
+                {"type": "text", "text": "  print('<&>')\n\n  # keep spacing\n"},
+            ]})
+
+    async def test_nested_list_preserves_indentation_and_ordered_numbering(self):
+        answer = "Summary\n\n3. First\n   - **Nested**\n4. [Contact](mailto:help@example.test)"
+        async with running_bridge() as slack:
+            await slack.message("1.000000", answer)
+            posted = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "1.000000")
+            _, first, nested, last = posted["blocks"][0]["elements"]
+            self.assertEqual((first["offset"], nested["indent"], last["offset"]), (2, 1, 3))
+            self.assertEqual(nested["elements"][0]["elements"], [
+                {"type": "text", "text": "Nested", "style": {"bold": True}},
+            ])
+            self.assertEqual(last["elements"][0]["elements"], [
+                {"type": "text", "text": "Contact"},
+                {"type": "text", "text": " (mailto:help@example.test)"},
+            ])
+
+    async def test_unsupported_markdown_keeps_source_text_readable(self):
+        answer = "Summary with a separator \u2028 here.\n\n> literal <@UOTHER>\n> second line"
+        async with running_bridge() as slack:
+            await slack.message("1.000000", answer)
+            posted = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "1.000000")
+            self.assertEqual(posted["blocks"][0]["elements"][1]["elements"], [
+                {"type": "text", "text": "> literal <@UOTHER>\n> second line"},
+            ])
 
     async def test_oversized_markdown_reply_falls_back_to_text(self):
         answer = "x" * 12_001
@@ -373,13 +424,25 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", answer)
             posted = await slack.posted("1.000000", f"codex-1: {answer}")
             self.assertEqual(posted["text"], f"codex-1: {answer}")
-            self.assertIsNone(posted.get("markdown_text"))
+            self.assertNotIn("blocks", posted)
+            self.assertFalse(posted["mrkdwn"])
 
     async def test_agent_text_cannot_trigger_slack_mentions(self):
+        mentions = "<@UOTHER> <!channel> <!here> <!everyone> <!subteam^S123> @here"
+        link = "[<!channel>](https://example.test/?q=%3C!channel%3E)"
         async with running_bridge() as slack:
-            await slack.message("1.000000", "say <@UOTHER> and <!channel>")
-            posted = await slack.posted("1.000000", "codex-1: say &lt;@UOTHER&gt; and &lt;!channel&gt;")
-            self.assertNotIn("<@UOTHER>", posted["markdown_text"])
+            await slack.message("1.000000", f"{mentions}\n\n`<@UOTHER>` {link}")
+            posted = await slack.find("chat_postMessage", lambda v: v.get("thread_ts") == "1.000000")
+            plain, formatted = posted["blocks"][0]["elements"]
+            self.assertEqual(plain["elements"], [{"type": "text", "text": f"codex-1: {mentions}"}])
+            self.assertEqual(formatted["elements"], [
+                {"type": "text", "text": "<@UOTHER>", "style": {"code": True}},
+                {"type": "text", "text": " "},
+                {"type": "link", "url": "https://example.test/?q=%3C!channel%3E", "text": "<!channel>"},
+            ])
+            self.assertIn("&lt;@UOTHER&gt; &lt;!channel&gt;", posted["text"])
+            self.assertFalse(posted["mrkdwn"])
+            self.assertFalse(posted["link_names"])
 
     async def test_only_supported_offered_decisions_are_shown(self):
         async with running_bridge() as slack:
@@ -395,7 +458,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "permissions-large")
             await slack.posted("1.000000", "This approval request is too large for a Slack button and was rejected.")
             await slack.posted("1.000000", "decision: rejected")
-            self.assertFalse(any("blocks" in value for _, value in slack.observed))
+            self.assertFalse(any(_is_card(value) for _, value in slack.observed))
 
     async def test_long_approval_preview_is_trimmed_without_losing_buttons(self):
         async with running_bridge() as slack:
@@ -485,7 +548,7 @@ class SlackHarness:
 
     async def card(self, root, *, after=None):
         return await self.find("chat_postMessage", lambda v: (
-            v.get("thread_ts") == root and "blocks" in v and (after is None or v["ts"] > after)
+            v.get("thread_ts") == root and _is_card(v) and (after is None or v["ts"] > after)
         ))
 
     async def posted(self, root, text):
@@ -524,5 +587,9 @@ class SlackHarness:
             await listener(self.socket, request)
 
 
+def _is_card(payload):
+    return any(block["type"] == "actions" for block in payload.get("blocks", []))
+
+
 def _posted_text(payload):
-    return payload.get("markdown_text") or payload.get("text") or ""
+    return payload.get("text") or ""
