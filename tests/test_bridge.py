@@ -243,14 +243,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with running_bridge() as slack:
             await slack.message("1.000000", "approve-socks")
             card = await slack.card("1.000000")
-            self.assertEqual(card["blocks"][1]["text"]["text"], "- Destination: example.org:1080 (SOCKS5 TCP)")
+            self.assertEqual(card["blocks"][1]["text"]["text"], "- Destination: example.org:1080")
 
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "permissions")
             card = await slack.card("1.000000")
             self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve permissions?*")
-            self.assertEqual(card["blocks"][1]["text"]["text"], "- Network access: Requested")
+            self.assertEqual([block["type"] for block in card["blocks"]], ["section", "actions"])
             await slack.click(card, "Approve")
             await slack.posted("1.000000", "decision: session")
 
