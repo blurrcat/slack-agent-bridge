@@ -6,7 +6,7 @@ import asyncio
 import logging
 import secrets
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -16,7 +16,7 @@ from slack_sdk.socket_mode.aiohttp import SocketModeClient
 from slack_sdk.web.async_client import AsyncWebClient
 
 from .approval_metadata import MAX_BUTTON_VALUE, Approval, decode_approval, encode_approval
-from .commands import JoinCommand, parse_command
+from .commands import InvalidCommand, JoinCommand, parse_command
 from .config import Config
 from .events import (
     ApprovalDecision, HarnessEvent, HarnessAgentMessageCompleted,
@@ -43,12 +43,18 @@ class BridgeError(RuntimeError):
     pass
 
 
+@dataclass
+class _PrimingTurn:
+    turn_id: str
+    pending_prompts: list[str]
+    failed: bool = False
+
+
 class Bridge:
     """Run the event loop and execute SessionStore routing decisions."""
     def __init__(self, config: Config):
         self._config = config
-        self._priming: dict[str, list[str]] = {}
-        self._failed_priming: set[str] = set()
+        self._priming: dict[str, _PrimingTurn] = {}
         self._queue: asyncio.Queue[BridgeEvent] = asyncio.Queue()
 
     async def run(self) -> None:
@@ -134,9 +140,12 @@ class Bridge:
     async def _on_message_posted(self, event: SlackMessagePosted) -> None:
         """Claim an authorized Origin Message before starting its Agent Session."""
         command = parse_command(event.text)
-        if isinstance(command, JoinCommand):
+        if isinstance(command, (JoinCommand, InvalidCommand)):
             if self._store.authorized_join(event):
-                await self._join_thread(event, command)
+                if isinstance(command, InvalidCommand):
+                    self._outbox.reply(event.thread, command.message)
+                else:
+                    await self._join_thread(event, command)
             return
         if not self._store.accept_origin(event):
             return
@@ -153,16 +162,9 @@ class Bridge:
         await self._harness.send_message(session_id, event.text)
 
     async def _join_thread(self, event: SlackMessagePosted, command: JoinCommand) -> None:
-        args = (command.argument or "").split(maxsplit=1)
-        if not args:
-            self._outbox.reply(event.thread, "Usage: `!join <thread_link> [prompt]`")
-            return
-        link = args[0]
-        if link.startswith("<") and link.endswith(">"):
-            link = link[1:-1].partition("|")[0]
         try:
             async with asyncio.timeout(5):
-                thread = await resolve_thread(self._web, self._workspace_url, link)
+                thread = await resolve_thread(self._web, self._workspace_url, command.thread_link)
             if thread.channel_id == self._config.inbox_channel_id:
                 raise JoinTargetError("Choose a thread outside the private Agent Inbox.")
         except JoinTargetError as error:
@@ -188,8 +190,7 @@ class Bridge:
         if session_id is None:
             self._outbox.reply(event.thread, "Codex could not start the joined session. Try !join again.")
             return
-        prompt = args[1] if len(args) == 2 else None
-        if not await self._prime_joined_session(session_id, event.workspace_id, thread, prompt):
+        if not await self._prime_joined_session(session_id, event.workspace_id, thread, command.prompt):
             self._outbox.reply(event.thread, "Codex could not start reading the joined thread. Try !join again.")
             return
         self._store.register_join(thread, session_id, event.message_ts)
@@ -216,8 +217,8 @@ class Bridge:
             case InterruptTurn(session_id, turn_id):
                 await self._harness.interrupt(session_id, turn_id)
             case SendPrompt(session_id):
-                if (pending := self._priming.get(session_id)) is not None:
-                    pending.append(event.text)
+                if (priming := self._priming.get(session_id)) is not None:
+                    priming.pending_prompts.append(event.text)
                 else:
                     await self._harness.send_message(session_id, event.text)
             case None:
@@ -266,10 +267,11 @@ class Bridge:
         before: str | None = None,
     ) -> bool:
         history = _joined_history(workspace_id, thread, before=before)
-        if not await self._harness.start_priming(session_id, history):
+        turn_id = await self._harness.start_priming(session_id, history)
+        if not turn_id:
             await self._harness.stop_session(session_id)
             return False
-        self._priming[session_id] = [] if prompt is None else [prompt]
+        self._priming[session_id] = _PrimingTurn(turn_id, [] if prompt is None else [prompt])
         return True
 
     def _register_live_session(self, thread: SlackThread, session_id: str) -> None:
@@ -308,9 +310,10 @@ class Bridge:
         self._store.record_turn_started(event)
 
     def _on_agent_message_completed(self, event: HarnessAgentMessageCompleted) -> None:
-        if event.session_id in self._priming:
+        priming = self._priming.get(event.session_id)
+        if priming is not None and priming.turn_id == event.turn_id:
             if event.text.strip() == _PRIMING_FAILED:
-                self._failed_priming.add(event.session_id)
+                priming.failed = True
             return
         if (reply := self._store.route_agent_message(event)) is not None:
             self._outbox.reply(*reply)
@@ -320,12 +323,11 @@ class Bridge:
         thread = self._store.finish_turn(event)
         if thread is None:
             return
-        pending = self._priming.pop(event.session_id, None)
-        if pending is not None:
-            failed = event.session_id in self._failed_priming
-            self._failed_priming.discard(event.session_id)
-            if event.status == "completed" and not failed:
-                for prompt in pending:
+        priming = self._priming.get(event.session_id)
+        if priming is not None and priming.turn_id == event.turn_id:
+            del self._priming[event.session_id]
+            if event.status == "completed" and not priming.failed:
+                for prompt in priming.pending_prompts:
                     await self._harness.send_message(event.session_id, prompt)
             elif event.status != "interrupted":
                 self._outbox.reply(thread, "Codex could not read the Slack thread context. Send a new mention to continue.")
@@ -363,7 +365,6 @@ class Bridge:
             await self._harness.interrupt(session_id, turn_id)
         await self._harness.stop_session(session_id)
         self._priming.pop(session_id, None)
-        self._failed_priming.discard(session_id)
         self._finish_close(thread)
 
     def _finish_close(self, thread: SlackThread) -> None:

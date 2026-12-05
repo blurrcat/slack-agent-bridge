@@ -9,7 +9,7 @@ from decimal import Decimal
 from enum import Enum, auto
 from typing import Self
 
-from .commands import CloseCommand, Command, InterruptCommand, JoinCommand, parse_command
+from .commands import CloseCommand, Command, InterruptCommand, InvalidCommand, JoinCommand, parse_command
 from .events import (
     HarnessAgentMessageCompleted, HarnessTurnCompleted, HarnessTurnStarted,
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
@@ -135,7 +135,7 @@ class SessionStore:
             return None
 
         command = parse_command(event.text)
-        if session.joined and isinstance(command, JoinCommand):
+        if isinstance(command, InvalidCommand) or (session.joined and isinstance(command, JoinCommand)):
             return None
         if command is not None:
             return self.handle_command(command, event, session)

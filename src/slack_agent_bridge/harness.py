@@ -80,10 +80,10 @@ class Harness:
             return True
         return None
 
-    async def start_priming(self, session_id: str, text: str) -> bool:
+    async def start_priming(self, session_id: str, text: str) -> str | None:
         """Confirm a joined thread's initial context turn before acknowledging it."""
         reply = await self._call("turn/start", _turn_input(session_id, text), timeout=5)
-        return bool(as_string(as_object(as_object(reply).get("turn")).get("id")))
+        return as_string(as_object(as_object(reply).get("turn")).get("id"))
 
     async def send_message(self, session_id: str, text: str) -> None:
         """Cast a prompt: wait for the write, not the reply."""
