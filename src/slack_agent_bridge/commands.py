@@ -19,7 +19,10 @@ class JoinCommand:
     argument: str | None
 
 
-def parse_command(text: str) -> CloseCommand | InterruptCommand | JoinCommand | None:
+Command = CloseCommand | InterruptCommand | JoinCommand
+
+
+def parse_command(text: str) -> Command | None:
     text = text.strip()
     if not text.startswith("!"):
         return None

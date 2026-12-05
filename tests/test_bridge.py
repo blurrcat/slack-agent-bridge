@@ -129,6 +129,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replies, ["codex-1: authorized", "codex-1: unknown user follow-up", "codex-1: guest follow-up",
                                        "codex-1: bot follow-up", "codex-1: done", "codex-1: end"])
 
+    async def test_join_reply_is_forwarded_as_a_prompt(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "new job")
+            await slack.posted("1.000000", "codex-1: new job")
+
+            text = "!join https://example.test/archives/thread"
+            await slack.message("2.000000", text, root="1.000000", user="UGUEST")
+            await slack.posted("1.000000", f"codex-1: {text}")
+
     async def test_guest_steers_but_only_owner_closes(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "hold", user="UGUEST")

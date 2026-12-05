@@ -8,7 +8,7 @@ from decimal import Decimal
 from enum import Enum, auto
 from typing import Self
 
-from .commands import CloseCommand, InterruptCommand, parse_command
+from .commands import CloseCommand, Command, InterruptCommand, JoinCommand, parse_command
 from .events import (
     HarnessAgentMessageCompleted, HarnessTurnCompleted, HarnessTurnStarted,
     SlackMessage, SlackMessagePosted, SlackReplyPosted, SlackThread,
@@ -93,33 +93,45 @@ class SessionStore:
         """Update routing state and return the next action, if any."""
         if not self._authorized_message(event):
             return None
-        command = parse_command(event.text)
         session = self._threads.get(event.thread)
         if session is None or session.closed:
             return None
+
+        command = parse_command(event.text)
+        if command is not None:
+            return self.handle_command(command, event, session)
+        return self._route_prompt(session)
+
+    def handle_command(self, command: Command, event: SlackReplyPosted, session: _Session) -> ReplyRoute:
+        """Choose the action for a parsed command in an authorized Session Thread."""
         session_id = session.id if session.attached else None
         turn = session.current_turn
 
-        if isinstance(command, CloseCommand):
-            if event.bot_id is not None or event.user_id != self._owner_user_id:
+        match command:
+            case CloseCommand():
+                if event.bot_id is not None or event.user_id != self._owner_user_id:
+                    return None
+                if session_id is None:
+                    return ReplyAction.CLOSE_INACTIVE
+                return CloseSession(session_id, turn.turn_id if turn is not None else None)
+            case InterruptCommand():
+                if event.bot_id is None and event.user_id not in self._allowed_user_ids:
+                    return None
+                # A delayed !esc must not interrupt a newer turn.
+                if session_id is not None and turn is not None and _ns(event.message_ts) >= turn.observed_at_ns:
+                    return InterruptTurn(session_id, turn.turn_id)
                 return None
-            if session_id is None:
-                return ReplyAction.CLOSE_INACTIVE
-            return CloseSession(session_id, turn.turn_id if turn is not None else None)
+            case JoinCommand():
+                # A !join reply has always been sent to the existing session as a prompt.
+                return self._route_prompt(session)
 
-        if isinstance(command, InterruptCommand):
-            if event.bot_id is None and event.user_id not in self._allowed_user_ids:
-                return None
-            # A delayed !esc must not interrupt a newer turn.
-            if session_id is not None and turn is not None and _ns(event.message_ts) >= turn.observed_at_ns:
-                return InterruptTurn(session_id, turn.turn_id)
-            return None
-
-        if session_id is not None:
-            return SendPrompt(session_id)
-        if session.id is not None:
-            return ResumeSession(session.id)
-        return ReplyAction.RECOVER
+    @staticmethod
+    def _route_prompt(session: _Session) -> ReplyRoute:
+        if session.id is None:
+            return ReplyAction.RECOVER
+        if session.attached:
+            return SendPrompt(session.id)
+        return ResumeSession(session.id)
 
     def record_turn_started(self, event: HarnessTurnStarted) -> None:
         session = self._live_by_id(event.session_id)
