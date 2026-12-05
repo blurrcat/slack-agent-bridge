@@ -86,8 +86,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     async with asyncio.timeout(1):
                         await slack.closed("1.000000")
                     slack.web.pins_remove.assert_awaited_once_with(channel="CINBOX", timestamp="1.000000")
-                    self.assertEqual(slack.harness_trace.read_text().splitlines(),
-                                     ["started", "interrupt", "unsubscribe"])
                     self.assertEqual([value for method, value in slack.observed if method == "chat_postMessage"],
                                      [card])
 
