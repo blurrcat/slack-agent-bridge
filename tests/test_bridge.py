@@ -109,6 +109,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await slack.message("1.000000", "unknown bot", bot="BUNKNOWN")
             await slack.message("2.000000", "itself", bot="BSELF")
             await slack.message("2.100000", "!join https://example.test/archives/thread")
+            await slack.message("2.200000", "!done *Sent using* <@UCONNECTOR>")
             await slack.message("3.000000", "authorized", bot="BFLOW")
             await slack.message("3.000000", "duplicate", bot="BFLOW")
             await slack.posted("3.000000", "codex-1: authorized")

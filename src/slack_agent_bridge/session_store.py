@@ -17,7 +17,7 @@ from .json_decode import as_bool, as_object, as_string
 
 
 # Slack adds this attribution to commands posted through the connector as a user.
-_CONNECTOR_CLOSE = re.compile(r"!(?:done|end) \*Sent using\* <@U[A-Z0-9]+>")
+_CLOSE_COMMAND = re.compile(r"!(?:done|end)(?: \*Sent using\* <@U[A-Z0-9]+>)?")
 
 
 class SessionStore:
@@ -87,7 +87,7 @@ class SessionStore:
         if not self._authorized_message(event):
             return False
         command = event.text.strip()
-        if command in {"!esc", "!done", "!end", "!join"} or command.startswith("!join "):
+        if _CLOSE_COMMAND.fullmatch(command) or command in {"!esc", "!join"} or command.startswith("!join "):
             return False
         if event.thread in self._threads:
             return False
@@ -105,7 +105,7 @@ class SessionStore:
         session_id = session.id if session.attached else None
         turn = session.current_turn
 
-        if command in {"!done", "!end"} or _CONNECTOR_CLOSE.fullmatch(command):
+        if _CLOSE_COMMAND.fullmatch(command):
             if event.bot_id is not None or event.user_id != self._owner_user_id:
                 return None
             if session_id is None:
