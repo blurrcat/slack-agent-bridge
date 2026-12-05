@@ -18,7 +18,7 @@ modes = {}
 held_ack = None
 initialized = False
 approval_prompts = {
-    "approve", "approve-long", "approve-network", "approve-once-only", "approve-stdin",
+    "approve", "approve-file-change", "approve-long", "approve-network", "approve-once-only", "approve-stdin",
     "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup",
 }
 requested_permissions = {"network": {"enabled": True}}
@@ -44,14 +44,19 @@ def approval(thread, turn, prompt):
     permissions = requested_permissions
     if prompt == "permissions-large":
         permissions = {"fileSystem": {"read": ["/" + "x" * 1800]}}
+    method = "item/commandExecution/requestApproval"
+    if prompt.startswith("permissions"):
+        method = "item/permissions/requestApproval"
+    elif prompt == "approve-file-change":
+        method = "item/fileChange/requestApproval"
     send({
         "id": request_id,
-        "method": "item/permissions/requestApproval" if prompt.startswith("permissions") else "item/commandExecution/requestApproval",
+        "method": method,
         "params": {
             "threadId": thread, "turnId": turn["id"],
             **({"permissions": permissions} if prompt.startswith("permissions") else {}),
             **({"command": "echo test --token=fixture-secret"}
-               if not prompt.startswith("permissions") and prompt != "approve-network" else {}),
+               if method == "item/commandExecution/requestApproval" and prompt != "approve-network" else {}),
             **({"availableDecisions": ["accept", "cancel"]} if prompt == "approve-once-only" else {}),
             **({
                 "networkApprovalContext": {

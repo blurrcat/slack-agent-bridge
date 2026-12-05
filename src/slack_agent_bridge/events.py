@@ -131,7 +131,7 @@ class ApprovalPreview:
 
 
 @dataclass(frozen=True)
-class HarnessApproval:
+class HarnessApprovalRequest:
     """The approval preview and the options offered by Codex."""
     preview: ApprovalPreview
     available_decisions: tuple[str, ...] | None = None
@@ -142,7 +142,7 @@ class HarnessApproval:
 class HarnessRequestReceived(HarnessEvent):
     """A pending Codex request; no supported presentation is represented by None."""
     key: HarnessRequestKey
-    request: HarnessApproval | None
+    request: HarnessApprovalRequest | None
 
 
 @dataclass(frozen=True)

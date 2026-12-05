@@ -230,6 +230,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             card = await slack.card("1.000000")
             self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve writeStdin?*")
 
+    async def test_file_change_approval_uses_its_method_name(self):
+        async with running_bridge() as slack:
+            await slack.message("1.000000", "approve-file-change")
+            card = await slack.card("1.000000")
+            self.assertEqual(card["blocks"][0]["text"]["text"], ":wrench: *Approve fileChange?*")
+            await slack.click(card, "Approve once")
+            await slack.posted("1.000000", "decision: accept")
+
     async def test_permission_approval_preserves_requested_grant_and_scope(self):
         async with running_bridge() as slack:
             await slack.message("1.000000", "permissions")

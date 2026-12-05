@@ -11,8 +11,8 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from .events import (
-    ApprovalDecision, ApprovalPreview, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
-    HarnessRequestKey, HarnessRequestReceived,
+    ApprovalDecision, ApprovalPreview, HarnessAgentMessageCompleted, HarnessApprovalRequest,
+    HarnessEvent, HarnessRequestKey, HarnessRequestReceived,
     HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted,
 )
 from .json_decode import Dynamic, as_object, as_string
@@ -243,30 +243,24 @@ def _parse_request(method: str, request_id: int | str, params: Dynamic) -> Harne
     return HarnessRequestReceived(key, _decode_request(method, params))
 
 
-def _decode_request(method: str, params: Dynamic) -> HarnessApproval | None:
+def _decode_request(method: str, params: Dynamic) -> HarnessApprovalRequest | None:
     """Project supported approvals into typed, immutable data."""
-    tool_name = _APPROVALS.get(method)
-    if tool_name is None:
-        return None
-    if tool_name == "commandExecution" and all(params.get(name) in (None, "") for name in ("command", "networkApprovalContext")):
-        return None
-
     reason = (as_string(params.get("reason")) or "").strip() or None
     raw_decisions = params.get("availableDecisions")
     decisions = tuple(value for value in raw_decisions if isinstance(value, str)) if isinstance(raw_decisions, list) else None
-    permissions_json = json.dumps(as_object(params.get("permissions"))) if tool_name == "permissions" else None
 
-    if tool_name == "commandExecution":
-        # The approval protocol exposes these subtypes without naming the originating shell tool.
-        command_kind = as_string(params.get("kind"))
-        if command_kind in ("writeStdin", "humanCommand"):
-            tool_name = command_kind
-    preview = ApprovalPreview(tool_name, reason)
-    return HarnessApproval(preview, decisions, permissions_json)
-
-
-_APPROVALS = {
-    "item/commandExecution/requestApproval": "commandExecution",
-    "item/fileChange/requestApproval": "fileChange",
-    "item/permissions/requestApproval": "permissions",
-}
+    match method:
+        case "item/commandExecution/requestApproval":
+            if all(params.get(name) in (None, "") for name in ("command", "networkApprovalContext")):
+                return None
+            # The protocol exposes command subtypes without naming the originating shell tool.
+            command_kind = as_string(params.get("kind"))
+            tool_name = command_kind if command_kind in ("writeStdin", "humanCommand") else "commandExecution"
+            return HarnessApprovalRequest(ApprovalPreview(tool_name, reason), decisions)
+        case "item/fileChange/requestApproval":
+            return HarnessApprovalRequest(ApprovalPreview("fileChange", reason), decisions)
+        case "item/permissions/requestApproval":
+            permissions_json = json.dumps(as_object(params.get("permissions")))
+            return HarnessApprovalRequest(ApprovalPreview("permissions", reason), decisions, permissions_json)
+        case _:
+            return None
