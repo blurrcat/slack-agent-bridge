@@ -126,39 +126,40 @@ class InboxTests(unittest.IsolatedAsyncioTestCase):
         ):
             config = Config("CINBOX", "UOWNER", "xapp-test", "xoxb-test", allowed_user_ids=frozenset({"UGUEST"}))
             web = AsyncMock()
-            reached_tool = asyncio.Event()
+            turn_started = asyncio.Event()
 
-            async def watch_output(**kwargs):
-                if kwargs["text"] == "Command completed.":
-                    reached_tool.set()
+            async def watch_reaction(**kwargs):
+                if kwargs["name"] == "hourglass_flowing_sand":
+                    turn_started.set()
 
-            web.chat_postMessage.side_effect = watch_output
+            web.reactions_add.side_effect = watch_reaction
             command = (sys.executable, str(Path(__file__).with_name("fake_codex.py").resolve()))
             with SessionStore(Path(tmp) / "state.sqlite3") as store:
                 async with Codex(command) as codex, asyncio.TaskGroup() as jobs:
                     inbox = Inbox(config, "TWORKSPACE", "UBRIDGE", codex, store, SlackOutput(web))
                     initial = jobs.create_task(inbox.handle(slack_message("1.000000", "hold", user="UGUEST")))
                     async with asyncio.timeout(2):
-                        await reached_tool.wait()
+                        await turn_started.wait()
                         await inbox.handle(slack_message("2.000000", "!done", root="1.000000", user="UGUEST"))
                         await inbox.handle(slack_message("3.000000", "change direction", root="1.000000", user="UGUEST"))
                         await initial
-                        reached_tool.clear()
+                        turn_started.clear()
                         second = jobs.create_task(inbox.handle(slack_message("4.000000", "hold", root="1.000000")))
-                        await reached_tool.wait()
+                        await turn_started.wait()
                         # A delayed interrupt posted before this turn cannot stop it.
                         await inbox.handle(slack_message("4.250000", "!esc", root="1.000000"))
                         self.assertFalse(second.done())
                         await inbox.handle(slack_message("5.000000", "!esc", root="1.000000"))
                         await second
                         await inbox.handle(slack_message("6.000000", "still open", root="1.000000"))
-                        reached_tool.clear()
+                        turn_started.clear()
                         last = jobs.create_task(inbox.handle(slack_message("7.000000", "hold", root="1.000000")))
-                        await reached_tool.wait()
+                        await turn_started.wait()
                         await inbox.handle(slack_message("8.000000", "!end", root="1.000000"))
                         await last
                         await inbox.handle(slack_message("9.000000", "must not run", root="1.000000"))
             output = [args.kwargs["text"] for args in web.chat_postMessage.await_args_list]
+            self.assertNotIn("Command completed.", output)
             self.assertEqual(output.count("steered: change direction"), 1)
             self.assertIn("Turn interrupted.", output)
             self.assertIn("codex-1: still open", output)
@@ -285,20 +286,20 @@ class InboxTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Config("CINBOX", "UOWNER", "xapp-test", "xoxb-test")
             web = AsyncMock()
-            reached_tool = asyncio.Event()
+            turn_started = asyncio.Event()
 
-            async def post(**kwargs):
-                if kwargs["text"] == "Command completed.":
-                    reached_tool.set()
+            async def watch_reaction(**kwargs):
+                if kwargs["name"] == "hourglass_flowing_sand":
+                    turn_started.set()
 
-            web.chat_postMessage.side_effect = post
+            web.reactions_add.side_effect = watch_reaction
             command = (sys.executable, str(Path(__file__).with_name("fake_codex.py").resolve()))
             with SessionStore(Path(tmp) / "state.sqlite3") as store:
                 async with Codex(command) as codex, asyncio.TaskGroup() as jobs:
                     inbox = Inbox(config, "TWORKSPACE", "UBRIDGE", codex, store, SlackOutput(web))
                     jobs.create_task(inbox.handle(slack_message("1.000000", "finish-before-followup")))
                     async with asyncio.timeout(3):
-                        await reached_tool.wait()
+                        await turn_started.wait()
                         await inbox.handle(slack_message("2.000000", "next", root="1.000000"))
             replies = [c.kwargs["text"] for c in web.chat_postMessage.await_args_list]
             self.assertIn("finished before follow-up", replies)
