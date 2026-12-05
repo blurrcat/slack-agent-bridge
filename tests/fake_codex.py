@@ -17,6 +17,10 @@ pending = {}
 modes = {}
 held_ack = None
 initialized = False
+approval_prompts = {
+    "approve", "approve-file-change", "approve-long", "approve-network", "approve-once-only", "approve-stdin",
+    "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup",
+}
 requested_permissions = {"network": {"enabled": True}}
 
 
@@ -40,14 +44,28 @@ def approval(thread, turn, prompt):
     permissions = requested_permissions
     if prompt == "permissions-large":
         permissions = {"fileSystem": {"read": ["/" + "x" * 1800]}}
+    method = "item/commandExecution/requestApproval"
+    if prompt.startswith("permissions"):
+        method = "item/permissions/requestApproval"
+    elif prompt == "approve-file-change":
+        method = "item/fileChange/requestApproval"
     send({
         "id": request_id,
-        "method": "item/permissions/requestApproval" if prompt.startswith("permissions") else "item/commandExecution/requestApproval",
+        "method": method,
         "params": {
             "threadId": thread, "turnId": turn["id"],
-            **({"permissions": permissions} if prompt.startswith("permissions") else {"command": "echo test"}),
+            **({"permissions": permissions} if prompt.startswith("permissions") else {}),
+            **({"command": "echo test --token=fixture-secret"}
+               if method == "item/commandExecution/requestApproval" and prompt != "approve-network" else {}),
             **({"availableDecisions": ["accept", "cancel"]} if prompt == "approve-once-only" else {}),
-            "reason": "Long justification. " * 250 if prompt == "approve-long" else None,
+            **({
+                "networkApprovalContext": {
+                    "host": "example.org", "protocol": "https", "output": "fixture-raw-output",
+                },
+                "reason": "Fetch the public docs. <@UOTHER>",
+            } if prompt == "approve-network" else {}),
+            **({"kind": "writeStdin"} if prompt == "approve-stdin" else {}),
+            **({"reason": "Long justification. " * 250} if prompt == "approve-long" else {}),
         },
     })
 
@@ -238,14 +256,14 @@ for line in sys.stdin:
                 file.write("recovering\n")
             send({"id": message["id"], "result": {"turn": turn}})
             continue
-        if prompt in {"hold", "approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "question", "secret-question", "finish-before-followup", "expire-on-steer"}:
+        if prompt in approval_prompts | {"question", "secret-question"}:
             active[thread] = turn
             modes[thread] = prompt
             send({"method": "item/completed", "params": {
                 "threadId": thread, "turnId": turn["id"],
                 "item": {"type": "commandExecution", "status": "completed", "aggregatedOutput": "DO NOT EXPOSE"},
             }})
-            if prompt in {"approve", "approve-long", "approve-once-only", "permissions", "permissions-large", "expire-on-steer", "hold", "finish-before-followup"}:
+            if prompt in approval_prompts:
                 approval(thread, turn, prompt)
             elif prompt in {"question", "secret-question"}:
                 request_id = f"question-for-{turn['id']}"

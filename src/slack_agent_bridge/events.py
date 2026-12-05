@@ -123,10 +123,17 @@ ApprovalDecision = Literal["accept", "acceptForSession", "decline"]
 
 
 @dataclass(frozen=True)
-class HarnessApproval:
-    """Typed approval details and options, not an authorization decision."""
-    kind: str
-    details: tuple[tuple[str, str], ...]
+class ApprovalPreview:
+    """Display data for an approval request."""
+    tool_name: str
+    reason: str | None
+    detail_rows: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class HarnessApprovalRequest:
+    """The approval preview and the options offered by Codex."""
+    preview: ApprovalPreview
     available_decisions: tuple[str, ...] | None = None
     permissions_json: str | None = None
 
@@ -135,7 +142,7 @@ class HarnessApproval:
 class HarnessRequestReceived(HarnessEvent):
     """A pending Codex request; no supported presentation is represented by None."""
     key: HarnessRequestKey
-    request: HarnessApproval | None
+    request: HarnessApprovalRequest | None
 
 
 @dataclass(frozen=True)

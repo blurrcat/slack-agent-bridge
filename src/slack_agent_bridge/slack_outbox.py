@@ -12,7 +12,7 @@ from aiohttp import ClientError
 from slack_sdk.errors import SlackApiError, SlackRequestError
 from slack_sdk.web.async_client import AsyncWebClient
 
-from .events import SlackApprovalCardPostFailed, SlackEvent, SlackThread
+from .events import ApprovalPreview, SlackApprovalCardPostFailed, SlackEvent, SlackThread
 
 
 log = logging.getLogger(__name__)
@@ -43,10 +43,10 @@ class SlackOutbox:
         """Queue a threaded reply without waiting for Slack."""
         self._queue.put_nowait(_Reply(thread, text))
 
-    def post_card(self, thread: SlackThread, request_id: int | str, text: str,
+    def post_card(self, thread: SlackThread, request_id: int | str, preview: ApprovalPreview,
                   buttons: tuple[tuple[str, str, str], ...]) -> None:
         """Queue an approval card and report failure so Bridge can reject the request."""
-        self._queue.put_nowait(_Card(thread, request_id, text, buttons))
+        self._queue.put_nowait(_Card(thread, request_id, preview, buttons))
 
     def delete_card(self, channel_id: str, message_ts: str) -> None:
         """Queue removal of the approval card from the thread."""
@@ -86,12 +86,13 @@ class SlackOutbox:
                         markdown_text=text, link_names=False,
                         unfurl_links=False, unfurl_media=False,
                     )
-            case _Card(thread, _, text, buttons):
+            case _Card(thread, _, preview, buttons):
                 await self._web.chat_postMessage(
                     channel=thread.channel_id, thread_ts=thread.root_ts,
-                    text="Codex needs the bridge owner's input.", unfurl_links=False, unfurl_media=False,
+                    text=f"Approve {preview.tool_name}? The bridge owner can respond.",
+                    unfurl_links=False, unfurl_media=False,
                     blocks=[
-                        {"type": "section", "text": _plain(_preview(text))},
+                        *_approval_sections(preview),
                         {"type": "actions", "elements": [
                             {"type": "button", "action_id": action, "text": _plain(label), "value": value}
                             for action, label, value in buttons
@@ -136,7 +137,7 @@ class _Reply:
 class _Card:
     thread: SlackThread
     request_id: int | str
-    text: str
+    preview: ApprovalPreview
     buttons: tuple[tuple[str, str, str], ...]
 
 
@@ -151,6 +152,18 @@ _Write = _Pin | _Reaction | _Reply | _Card | _DeleteCard
 
 def _plain(text: str) -> dict[str, str]:
     return {"type": "plain_text", "text": text}
+
+
+def _approval_sections(preview: ApprovalPreview) -> list[dict[str, str | dict[str, str]]]:
+    sections: list[dict[str, str | dict[str, str]]] = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": f":wrench: *Approve {preview.tool_name}?*"}},
+    ]
+    if preview.reason:
+        sections.append({"type": "section", "text": _plain(_preview(preview.reason))})
+    if preview.detail_rows:
+        rows = "\n".join(f"- {label}: {value}" for label, value in preview.detail_rows)
+        sections.append({"type": "section", "text": _plain(_preview(rows))})
+    return sections
 
 
 def _preview(text: str) -> str:
