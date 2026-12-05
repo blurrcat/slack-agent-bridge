@@ -9,7 +9,8 @@ the minimum bot scopes and event subscription for the inbox. If you reuse an
 app, add these settings without removing your existing scopes. Install or
 reauthorize the app in your workspace, and **invite its bot to the private
 inbox channel**. Workspace installation alone does not grant access to a
-private channel.
+private channel. The bridge uses `pins:write` to pin the session thread root
+when a session starts or resumes and unpin it when the owner ends the session.
 
 Get a bot token (`xoxb-…`) from **OAuth & Permissions**. In **Basic
 Information → App-Level Tokens**, generate an app token (`xapp-…`) with

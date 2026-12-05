@@ -128,7 +128,7 @@ class Bridge:
             log.warning("Unable to open Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
             self._outbox.reply(event.thread, "Codex did not confirm the session start. Post a new message to try again.")
             return
-        self._store.register_live(event.thread, session_id)
+        self._register_live_session(event.thread, session_id)
         self._outbox.started(event.thread)
         log.info("Opened Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
         await self._harness.send_message(session_id, event.text)
@@ -153,7 +153,7 @@ class Bridge:
 
     async def _resume_or_replace(self, event: SlackReplyPosted, session_id: str) -> None:
         if await self._harness.resume_session(session_id):
-            self._store.register_live(event.thread, session_id)
+            self._register_live_session(event.thread, session_id)
             log.info("Resumed Agent Session for %s/%s", event.thread.channel_id, event.thread.root_ts)
             await self._harness.send_message(session_id, event.text)
         else:
@@ -169,9 +169,13 @@ class Bridge:
                         event.thread.channel_id, event.thread.root_ts)
             self._outbox.reply(event.thread, "Codex could not start a replacement session. Your prompt was not run.")
             return
-        self._store.register_live(event.thread, session_id)
+        self._register_live_session(event.thread, session_id)
         await self._harness.send_message(session_id, _priming_prompt(event))
         await self._harness.send_message(session_id, event.text)
+
+    def _register_live_session(self, thread: SlackThread, session_id: str) -> None:
+        self._store.register_live(thread, session_id)
+        self._outbox.pin(thread)
 
     def _on_reaction_added(self, _event: SlackReactionAdded) -> None:
         # Reactions are observations, not commands.
@@ -251,7 +255,7 @@ class Bridge:
         self._finish_close(thread)
 
     def _finish_close(self, thread: SlackThread) -> None:
-        """Record the close before queuing the check mark and farewell in that order."""
+        """Record the close before queuing the unpin, check mark, and farewell."""
         self._store.mark_closed(thread)
         self._outbox.closed(thread)
         self._outbox.reply(thread, "Bye.")

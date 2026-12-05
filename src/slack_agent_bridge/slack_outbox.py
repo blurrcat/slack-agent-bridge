@@ -29,8 +29,13 @@ class SlackOutbox:
         """Queue the acceptance reaction after the Agent Session opens."""
         self._queue.put_nowait(_Reaction(thread, "eyes"))
 
+    def pin(self, thread: SlackThread) -> None:
+        """Queue pinning the root of an active Session Thread."""
+        self._queue.put_nowait(_Pin(thread, pinned=True))
+
     def closed(self, thread: SlackThread) -> None:
-        """Queue the close reaction; a subsequent farewell will follow it in FIFO order."""
+        """Queue removal of the root pin and the close reaction."""
+        self._queue.put_nowait(_Pin(thread, pinned=False))
         self._queue.put_nowait(_Reaction(thread, "white_check_mark"))
 
     def reply(self, thread: SlackThread, text: str) -> None:
@@ -63,6 +68,8 @@ class SlackOutbox:
         match write:
             case _Reaction(thread, emoji):
                 await self._web.reactions_add(channel=thread.channel_id, timestamp=thread.root_ts, name=emoji)
+            case _Pin(thread, pinned):
+                await self._write_pin(thread, pinned)
             case _Reply(thread, text):
                 # Escape Slack's special tags without breaking Markdown quotes and links.
                 markdown = re.sub(r"<([@!#][^<>\n]*)>", r"&lt;\1&gt;", text)
@@ -88,6 +95,24 @@ class SlackOutbox:
                 )
             case _DeleteCard(channel_id, message_ts):
                 await self._web.chat_delete(channel=channel_id, ts=message_ts)
+
+
+    async def _write_pin(self, thread: SlackThread, pinned: bool) -> None:
+        operation = self._web.pins_add if pinned else self._web.pins_remove
+        already_done = ("already_pinned",) if pinned else ("no_pin", "not_pinned")
+        try:
+            await operation(channel=thread.channel_id, timestamp=thread.root_ts)
+        except SlackApiError as error:
+            code = error.response.get("error")
+            if code not in already_done:
+                log.warning("Slack %s failed for %s/%s (%s).",
+                            operation.__name__, thread.channel_id, thread.root_ts, code)
+
+
+@dataclass(frozen=True)
+class _Pin:
+    thread: SlackThread
+    pinned: bool
 
 
 @dataclass(frozen=True)
@@ -116,7 +141,7 @@ class _DeleteCard:
     message_ts: str
 
 
-_Write = _Reaction | _Reply | _Card | _DeleteCard
+_Write = _Pin | _Reaction | _Reply | _Card | _DeleteCard
 
 
 def _plain(text: str) -> dict[str, str]:
