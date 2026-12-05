@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from .events import (
-    ApprovalDecision, HarnessApproval, HarnessEvent, HarnessItemCompleted,
+    ApprovalDecision, HarnessApproval, HarnessEvent, HarnessAgentMessageCompleted,
     HarnessRequestKey, HarnessRequestReceived,
     HarnessRequestResolved, HarnessTurnCompleted, HarnessTurnStarted,
 )
@@ -226,12 +226,8 @@ def _parse_response(method: str, params: Dynamic) -> HarnessEvent | None:
             return HarnessTurnStarted(session_id, turn_id, time.time_ns())
         case "item/completed":
             item = as_object(params.get("item"))
-            kind = item.get("type")
-            if isinstance(kind, str):
-                return HarnessItemCompleted(
-                    session_id, turn_id, kind, as_string(item.get("status")),
-                    as_string(item.get("text")) if kind == "agentMessage" else None,
-                )
+            if item.get("type") == "agentMessage" and isinstance(text := item.get("text"), str):
+                return HarnessAgentMessageCompleted(session_id, turn_id, text)
         case "turn/completed":
             return HarnessTurnCompleted(session_id, turn_id, as_string(turn.get("status")) or "unknown")
     return None
